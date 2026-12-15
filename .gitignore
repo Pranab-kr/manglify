@@ -1,0 +1,45 @@
+# Private test fixtures and authorized personal samples
+experiments/feasibility/private/
+experiments/feasibility/reports/
+experiments/feasibility/outputs/
+docs/results/*.local.md
+
+# Secrets and environment files
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Downloaded model weights and binaries
+experiments/feasibility/weights/
+*.onnx
+*.onnx.data
+*.safetensors
+*.bin
+*.pt
+*.pth
+*.pdiparams
+*.pdmodel
+
+# Python environments and caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+
+# Node / workspace artifacts
+node_modules/
+dist/
+.turbo/
+.next/
+coverage/
+
+# OS / editor artifacts
+.DS_Store
+Thumbs.db

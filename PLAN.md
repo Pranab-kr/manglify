@@ -10,7 +10,7 @@ This table owns phase status. Each phase has its own checklist, verification com
 
 | Phase | Plan | Depends on | Status | Evidence required to finish |
 | --- | --- | --- | --- | --- |
-| 0 | [Feasibility](docs/phases/phase-00-feasibility.md) | None | Pending | Four language samples, a split bubble, two endpoint types and a measured hardware baseline |
+| 0 | [Feasibility](docs/phases/phase-00-feasibility.md) | None | Blocked | Synthetic JA/KO/ZHS/ZHT/SEAM/ART fixtures, CPU + RTX 2050 CUDA offline benchmarks, CPU fallback, and loopback mock protocol passed ([phase-00 results](docs/results/phase-00.md)). Missing evidence: live local OpenAI-compatible LLM run, live `--provider cloud` run (no API key configured), and user-authorized real samples under `experiments/feasibility/private/`. |
 | 1 | [Shared core](docs/phases/phase-01-shared-core.md) | 0 | Pending | Validated contracts, provider client, cache boundaries and automated checks |
 | 2 | [Detection and OCR](docs/phases/phase-02-ocr-detection.md) | 1 | Pending | Bounded in-memory worker, bubble association and seam tests |
 | 3 | [Translation and typesetting](docs/phases/phase-03-translation-typesetting.md) | 2 | Pending | A local image demo with editable, correctly positioned English overlays |

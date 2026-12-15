@@ -1,0 +1,223 @@
+{
+  "version": 1,
+  "models": [
+    {
+      "model_id": "rapidocr_ppocrv5_det_mobile",
+      "role": "det",
+      "name": "RapidOCR PP-OCRv5 Mobile Detector",
+      "source_repo": "RapidAI/RapidOCR",
+      "revision": "v3.10.0",
+      "license": "Apache-2.0",
+      "runtime": "onnxruntime",
+      "script_coverage": [
+        "ja",
+        "ko",
+        "zhs",
+        "zht",
+        "en"
+      ],
+      "notes": "General multilingual DBNet text detector from RapidOCR v3.10.0.",
+      "files": [
+        {
+          "rel_path": "det/ch_PP-OCRv5_det_mobile.onnx",
+          "url": "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/det/ch_PP-OCRv5_det_mobile.onnx",
+          "sha256": "4d97c44a20d30a81aad087d6a396b08f786c4635742afc391f6621f5c6ae78ae",
+          "size_bytes": 4819576
+        }
+      ]
+    },
+    {
+      "model_id": "comic_text_detector_onnx",
+      "role": "det",
+      "name": "Comic Text Detector ONNX",
+      "source_repo": "mayocream/comic-text-detector-onnx (upstream dmMaze/comic-text-detector)",
+      "revision": "a5d67ec772adef819ef5b0e7aa701fcf4c8bf74a",
+      "license": "GPL-3.0 (upstream dmMaze/comic-text-detector; HF repo metadata says Apache-2.0)",
+      "runtime": "onnxruntime",
+      "script_coverage": [
+        "ja",
+        "ko",
+        "zhs",
+        "zht",
+        "en"
+      ],
+      "notes": "Manga/comic YOLOv5+UNet+DBNet text block, line, and mask detector.",
+      "files": [
+        {
+          "rel_path": "det/comic-text-detector.onnx",
+          "url": "https://huggingface.co/mayocream/comic-text-detector-onnx/resolve/a5d67ec772adef819ef5b0e7aa701fcf4c8bf74a/comic-text-detector.onnx",
+          "sha256": "1a86ace74961413cbd650002e7bb4dcec4980ffa21b2f19b86933372071d718f",
+          "size_bytes": 94669756
+        }
+      ]
+    },
+    {
+      "model_id": "rapidocr_ppocrv5_cls_mobile",
+      "role": "cls",
+      "name": "RapidOCR PP-LCNet Textline Orientation Classifier",
+      "source_repo": "RapidAI/RapidOCR",
+      "revision": "v3.10.0",
+      "license": "Apache-2.0",
+      "runtime": "onnxruntime",
+      "script_coverage": [
+        "ja",
+        "ko",
+        "zhs",
+        "zht",
+        "en"
+      ],
+      "notes": "Line orientation classifier (0/180 deg) from RapidOCR PP-OCRv5.",
+      "files": [
+        {
+          "rel_path": "cls/ch_PP-LCNet_x0_25_textline_ori_cls_mobile.onnx",
+          "url": "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/cls/ch_PP-LCNet_x0_25_textline_ori_cls_mobile.onnx",
+          "sha256": "54379ae5174d026780215fc748a7f31910dee36818e63d49e17dc598ecc82df7",
+          "size_bytes": 1018508
+        }
+      ]
+    },
+    {
+      "model_id": "manga_ocr_base_onnx",
+      "role": "rec",
+      "name": "Manga-OCR Base ONNX (ViT + Japanese Char BERT)",
+      "source_repo": "onnx-community/manga-ocr-base-ONNX + kha-white/manga-ocr-base",
+      "revision": "f9023406bb2f6b17df67bc4a327c56ecd20611f0",
+      "license": "Apache-2.0",
+      "runtime": "onnxruntime",
+      "script_coverage": [
+        "ja"
+      ],
+      "notes": "ONNX export of kha-white/manga-ocr-base for vertical/horizontal Japanese manga text with furigana.",
+      "files": [
+        {
+          "rel_path": "rec_ja_manga_ocr/encoder_model.onnx",
+          "url": "https://huggingface.co/onnx-community/manga-ocr-base-ONNX/resolve/f9023406bb2f6b17df67bc4a327c56ecd20611f0/onnx/encoder_model.onnx",
+          "sha256": "df35f64c2400ea860c70a2d06f2a1f99892374a78c89fcf35308076557a3863f",
+          "size_bytes": 343377067
+        },
+        {
+          "rel_path": "rec_ja_manga_ocr/decoder_model.onnx",
+          "url": "https://huggingface.co/onnx-community/manga-ocr-base-ONNX/resolve/f9023406bb2f6b17df67bc4a327c56ecd20611f0/onnx/decoder_model.onnx",
+          "sha256": "31ca14d6dee6b3966144e128d0481d5a91f5083cbced81fe7a9571713fa50cd4",
+          "size_bytes": 117445718
+        },
+        {
+          "rel_path": "rec_ja_manga_ocr/vocab.txt",
+          "url": "https://huggingface.co/kha-white/manga-ocr-base/resolve/aa6573bd10b0d446cbf622e29c3e084914df9741/vocab.txt",
+          "sha256": "344fbb6b8bf18c57839e924e2c9365434697e0227fac00b88bb4899b78aa594d",
+          "size_bytes": 24072
+        }
+      ]
+    },
+    {
+      "model_id": "rapidocr_japan_ppocrv4_rec_mobile",
+      "role": "rec",
+      "name": "RapidOCR Japanese PP-OCRv4 Mobile Recognizer",
+      "source_repo": "RapidAI/RapidOCR",
+      "revision": "v3.10.0",
+      "license": "Apache-2.0",
+      "runtime": "onnxruntime",
+      "script_coverage": [
+        "ja"
+      ],
+      "notes": "Baseline PaddleOCR Japanese recognizer for comparison against Manga-OCR on vertical manga + furigana.",
+      "files": [
+        {
+          "rel_path": "rec/japan_PP-OCRv4_rec_mobile.onnx",
+          "url": "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv4/rec/japan_PP-OCRv4_rec_mobile.onnx",
+          "sha256": "e1075a67dba758ecfc7ebc78a10ae61c95ac8fb66a9c86fab5541e33f085cb7a",
+          "size_bytes": 9753335
+        },
+        {
+          "rel_path": "rec/japan_dict.txt",
+          "url": "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/paddle/PP-OCRv4/rec/japan_PP-OCRv4_rec_mobile/japan_dict.txt",
+          "sha256": "1dcfcb41eec90576a945b3084f22ade11ced506e24f14879245b071698f308e8",
+          "size_bytes": 17332
+        }
+      ]
+    },
+    {
+      "model_id": "rapidocr_korean_ppocrv5_rec_mobile",
+      "role": "rec",
+      "name": "RapidOCR Korean PP-OCRv5 Mobile Recognizer",
+      "source_repo": "RapidAI/RapidOCR",
+      "revision": "v3.10.0",
+      "license": "Apache-2.0",
+      "runtime": "onnxruntime",
+      "script_coverage": [
+        "ko"
+      ],
+      "notes": "Korean Hangul + Latin recognizer from RapidOCR PP-OCRv5.",
+      "files": [
+        {
+          "rel_path": "rec/korean_PP-OCRv5_rec_mobile.onnx",
+          "url": "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/rec/korean_PP-OCRv5_rec_mobile.onnx",
+          "sha256": "cd6e2ea50f6943ca7271eb8c56a877a5a90720b7047fe9c41a2e541a25773c9b",
+          "size_bytes": 13488748
+        },
+        {
+          "rel_path": "rec/ppocrv5_korean_dict.txt",
+          "url": "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/paddle/PP-OCRv5/rec/korean_PP-OCRv5_rec_mobile/ppocrv5_korean_dict.txt",
+          "sha256": "a88071c68c01707489baa79ebe0405b7beb5cca229f4fc94cc3ef992328802d7",
+          "size_bytes": 47451
+        }
+      ]
+    },
+    {
+      "model_id": "rapidocr_ch_ppocrv5_rec_mobile",
+      "role": "rec",
+      "name": "RapidOCR Chinese PP-OCRv5 Mobile Recognizer",
+      "source_repo": "RapidAI/RapidOCR",
+      "revision": "v3.10.0",
+      "license": "Apache-2.0",
+      "runtime": "onnxruntime",
+      "script_coverage": [
+        "zhs",
+        "zht",
+        "en"
+      ],
+      "notes": "Simplified Chinese primary recognizer (also tested on ZHT for script-specific error measurement).",
+      "files": [
+        {
+          "rel_path": "rec/ch_PP-OCRv5_rec_mobile.onnx",
+          "url": "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/rec/ch_PP-OCRv5_rec_mobile.onnx",
+          "sha256": "5825fc7ebf84ae7a412be049820b4d86d77620f204a041697b0494669b1742c5",
+          "size_bytes": 16631306
+        },
+        {
+          "rel_path": "rec/ppocrv5_dict.txt",
+          "url": "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/paddle/PP-OCRv5/rec/ch_PP-OCRv5_rec_mobile/ppocrv5_dict.txt",
+          "sha256": "d1979e9f794c464c0d2e0b70a7fe14dd978e9dc644c0e71f14158cdf8342af1b",
+          "size_bytes": 74012
+        }
+      ]
+    },
+    {
+      "model_id": "rapidocr_chinese_cht_ppocrv3_rec_mobile",
+      "role": "rec",
+      "name": "RapidOCR Traditional Chinese PP-OCRv3 Mobile Recognizer",
+      "source_repo": "RapidAI/RapidOCR",
+      "revision": "v3.10.0",
+      "license": "Apache-2.0",
+      "runtime": "onnxruntime",
+      "script_coverage": [
+        "zht"
+      ],
+      "notes": "Dedicated Traditional Chinese recognizer and glyph dictionary.",
+      "files": [
+        {
+          "rel_path": "rec/chinese_cht_PP-OCRv3_rec_mobile.onnx",
+          "url": "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv4/rec/chinese_cht_PP-OCRv3_rec_mobile.onnx",
+          "sha256": "779656d044ce388045e02ea9244724616194e63928606436cdfc6dc3c9528cc6",
+          "size_bytes": 11152536
+        },
+        {
+          "rel_path": "rec/chinese_cht_dict.txt",
+          "url": "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/paddle/PP-OCRv4/rec/chinese_cht_PP-OCRv3_rec_mobile/chinese_cht_dict.txt",
+          "sha256": "832551fee1f2fbc97508772d81ebdc8dba12c00de97a35c71c9ddf43ddac1a83",
+          "size_bytes": 33443
+        }
+      ]
+    }
+  ]
+}

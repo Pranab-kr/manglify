@@ -1,0 +1,710 @@
+{
+  "version": 1,
+  "samples": [
+    {
+      "sample_id": "JA_PAGE",
+      "fixture_id": "JA",
+      "reading_direction": "rtl",
+      "language": "ja",
+      "description": "Two-panel RTL manga page with vertical Japanese, furigana, and a narrow enclosed bubble.",
+      "images": [
+        {
+          "image_id": "ja_page_1",
+          "path": "images/ja_page.png",
+          "width": 1000,
+          "height": 1400,
+          "is_blank": false,
+          "regions": [
+            {
+              "region_id": "ja-r1",
+              "group_id": "ja-g1",
+              "panel_id": "panel-1",
+              "kind": "speech",
+              "script": "ja",
+              "vertical": true,
+              "enclosed": true,
+              "source_text": "今日の作戦を話そう！",
+              "text_box": {
+                "x": 0.672,
+                "y": 0.145,
+                "width": 0.149,
+                "height": 0.167143
+              },
+              "safe_area": {
+                "x": 0.626,
+                "y": 0.144286,
+                "width": 0.218,
+                "height": 0.218571
+              }
+            },
+            {
+              "region_id": "ja-r2",
+              "group_id": "ja-g2",
+              "panel_id": "panel-2",
+              "kind": "speech",
+              "script": "ja",
+              "vertical": true,
+              "enclosed": true,
+              "source_text": "時間が無いぞ急げ！",
+              "text_box": {
+                "x": 0.2,
+                "y": 0.142143,
+                "width": 0.061,
+                "height": 0.247143
+              },
+              "safe_area": {
+                "x": 0.172,
+                "y": 0.161429,
+                "width": 0.116,
+                "height": 0.255714
+              }
+            }
+          ]
+        }
+      ],
+      "groups": [
+        {
+          "group_id": "ja-g1",
+          "order": 1,
+          "script": "ja",
+          "kind": "speech",
+          "enclosed": true,
+          "source_text": "今日の作戦を話そう！",
+          "expected_english": "Let us discuss today's strategy!",
+          "region_ids": [
+            "ja-r1"
+          ]
+        },
+        {
+          "group_id": "ja-g2",
+          "order": 2,
+          "script": "ja",
+          "kind": "speech",
+          "enclosed": true,
+          "source_text": "時間が無いぞ急げ！",
+          "expected_english": "We have no time, hurry up before they close the gate!",
+          "region_ids": [
+            "ja-r2"
+          ]
+        }
+      ]
+    },
+    {
+      "sample_id": "KO_STRIP",
+      "fixture_id": "KO",
+      "reading_direction": "vertical-strip",
+      "language": "ko",
+      "description": "Korean vertical webtoon strip with two neighboring bubbles and a line crossing the 1400px tile boundary.",
+      "images": [
+        {
+          "image_id": "ko_strip_1",
+          "path": "images/ko_strip.png",
+          "width": 900,
+          "height": 2400,
+          "is_blank": false,
+          "regions": [
+            {
+              "region_id": "ko-r1",
+              "group_id": "ko-g1",
+              "panel_id": "panel-1",
+              "kind": "speech",
+              "script": "ko",
+              "vertical": false,
+              "enclosed": true,
+              "source_text": "잠깐만 기다려!",
+              "text_box": {
+                "x": 0.201111,
+                "y": 0.097917,
+                "width": 0.143333,
+                "height": 0.039167
+              },
+              "safe_area": {
+                "x": 0.136667,
+                "y": 0.084167,
+                "width": 0.271111,
+                "height": 0.073333
+              }
+            },
+            {
+              "region_id": "ko-r2",
+              "group_id": "ko-g2",
+              "panel_id": "panel-1",
+              "kind": "speech",
+              "script": "ko",
+              "vertical": false,
+              "enclosed": true,
+              "source_text": "지금 바로 가야 해.",
+              "text_box": {
+                "x": 0.633333,
+                "y": 0.120833,
+                "width": 0.182222,
+                "height": 0.039167
+              },
+              "safe_area": {
+                "x": 0.583333,
+                "y": 0.105417,
+                "width": 0.283333,
+                "height": 0.076667
+              }
+            },
+            {
+              "region_id": "ko-r3",
+              "group_id": "ko-g3",
+              "panel_id": "panel-2",
+              "kind": "speech",
+              "script": "ko",
+              "vertical": false,
+              "enclosed": true,
+              "source_text": "여기서 멈출 수 없어 끝까지 버텨야 해!",
+              "text_box": {
+                "x": 0.31,
+                "y": 0.548333,
+                "width": 0.381111,
+                "height": 0.047917
+              },
+              "safe_area": {
+                "x": 0.273333,
+                "y": 0.530833,
+                "width": 0.453333,
+                "height": 0.113333
+              }
+            },
+            {
+              "region_id": "ko-r4",
+              "group_id": "ko-g4",
+              "panel_id": "panel-2",
+              "kind": "speech",
+              "script": "ko",
+              "vertical": false,
+              "enclosed": true,
+              "source_text": "문이 열렸어!",
+              "text_box": {
+                "x": 0.377778,
+                "y": 0.817083,
+                "width": 0.245556,
+                "height": 0.020833
+              },
+              "safe_area": {
+                "x": 0.318889,
+                "y": 0.789583,
+                "width": 0.362222,
+                "height": 0.079167
+              }
+            }
+          ]
+        }
+      ],
+      "groups": [
+        {
+          "group_id": "ko-g1",
+          "order": 1,
+          "script": "ko",
+          "kind": "speech",
+          "enclosed": true,
+          "source_text": "잠깐만 기다려!",
+          "expected_english": "Wait just a moment!",
+          "region_ids": [
+            "ko-r1"
+          ]
+        },
+        {
+          "group_id": "ko-g2",
+          "order": 2,
+          "script": "ko",
+          "kind": "speech",
+          "enclosed": true,
+          "source_text": "지금 바로 가야 해.",
+          "expected_english": "We have to go right now.",
+          "region_ids": [
+            "ko-r2"
+          ]
+        },
+        {
+          "group_id": "ko-g3",
+          "order": 3,
+          "script": "ko",
+          "kind": "speech",
+          "enclosed": true,
+          "source_text": "여기서 멈출 수 없어 끝까지 버텨야 해!",
+          "expected_english": "We cannot stop here, we have to hold out until the end!",
+          "region_ids": [
+            "ko-r3"
+          ]
+        },
+        {
+          "group_id": "ko-g4",
+          "order": 4,
+          "script": "ko",
+          "kind": "speech",
+          "enclosed": true,
+          "source_text": "문이 열렸어!",
+          "expected_english": "The door is open!",
+          "region_ids": [
+            "ko-r4"
+          ]
+        }
+      ]
+    },
+    {
+      "sample_id": "ZHS_PAGE",
+      "fixture_id": "ZHS",
+      "reading_direction": "ltr",
+      "language": "zhs",
+      "description": "ZHS page with distinct script-specific characters and enclosed speech bubbles.",
+      "images": [
+        {
+          "image_id": "zhs_page_1",
+          "path": "images/zhs_page.png",
+          "width": 900,
+          "height": 1200,
+          "is_blank": false,
+          "regions": [
+            {
+              "region_id": "zhs-r1",
+              "group_id": "zhs-g1",
+              "panel_id": "panel-1",
+              "kind": "speech",
+              "script": "zhs",
+              "vertical": false,
+              "enclosed": true,
+              "source_text": "开门！快把这本龙书拿过来。",
+              "text_box": {
+                "x": 0.343333,
+                "y": 0.176667,
+                "width": 0.313333,
+                "height": 0.090833
+              },
+              "safe_area": {
+                "x": 0.265556,
+                "y": 0.134167,
+                "width": 0.468889,
+                "height": 0.181667
+              }
+            },
+            {
+              "region_id": "zhs-r2",
+              "group_id": "zhs-g2",
+              "panel_id": "panel-2",
+              "kind": "speech",
+              "script": "zhs",
+              "vertical": false,
+              "enclosed": true,
+              "source_text": "我听见东边有声音在学习！",
+              "text_box": {
+                "x": 0.364444,
+                "y": 0.651667,
+                "width": 0.271111,
+                "height": 0.090833
+              },
+              "safe_area": {
+                "x": 0.281111,
+                "y": 0.609167,
+                "width": 0.437778,
+                "height": 0.181667
+              }
+            }
+          ]
+        }
+      ],
+      "groups": [
+        {
+          "group_id": "zhs-g1",
+          "order": 1,
+          "script": "zhs",
+          "kind": "speech",
+          "enclosed": true,
+          "source_text": "开门！快把这本龙书拿过来。",
+          "expected_english": "Open the door! Hurry and bring that dragon book here.",
+          "region_ids": [
+            "zhs-r1"
+          ]
+        },
+        {
+          "group_id": "zhs-g2",
+          "order": 2,
+          "script": "zhs",
+          "kind": "speech",
+          "enclosed": true,
+          "source_text": "我听见东边有声音在学习！",
+          "expected_english": "I hear sounds of studying over in the east!",
+          "region_ids": [
+            "zhs-r2"
+          ]
+        }
+      ]
+    },
+    {
+      "sample_id": "ZHT_PAGE",
+      "fixture_id": "ZHT",
+      "reading_direction": "ltr",
+      "language": "zht",
+      "description": "ZHT page with distinct script-specific characters and enclosed speech bubbles.",
+      "images": [
+        {
+          "image_id": "zht_page_1",
+          "path": "images/zht_page.png",
+          "width": 900,
+          "height": 1200,
+          "is_blank": false,
+          "regions": [
+            {
+              "region_id": "zht-r1",
+              "group_id": "zht-g1",
+              "panel_id": "panel-1",
+              "kind": "speech",
+              "script": "zht",
+              "vertical": false,
+              "enclosed": true,
+              "source_text": "開門！快把這本龍書拿過來。",
+              "text_box": {
+                "x": 0.343333,
+                "y": 0.175833,
+                "width": 0.313333,
+                "height": 0.089167
+              },
+              "safe_area": {
+                "x": 0.265556,
+                "y": 0.134167,
+                "width": 0.468889,
+                "height": 0.181667
+              }
+            },
+            {
+              "region_id": "zht-r2",
+              "group_id": "zht-g2",
+              "panel_id": "panel-2",
+              "kind": "speech",
+              "script": "zht",
+              "vertical": false,
+              "enclosed": true,
+              "source_text": "我聽見東邊有聲音在學習！",
+              "text_box": {
+                "x": 0.364444,
+                "y": 0.650833,
+                "width": 0.271111,
+                "height": 0.088333
+              },
+              "safe_area": {
+                "x": 0.281111,
+                "y": 0.609167,
+                "width": 0.437778,
+                "height": 0.181667
+              }
+            }
+          ]
+        }
+      ],
+      "groups": [
+        {
+          "group_id": "zht-g1",
+          "order": 1,
+          "script": "zht",
+          "kind": "speech",
+          "enclosed": true,
+          "source_text": "開門！快把這本龍書拿過來。",
+          "expected_english": "Open the door! Hurry and bring that dragon book here.",
+          "region_ids": [
+            "zht-r1"
+          ]
+        },
+        {
+          "group_id": "zht-g2",
+          "order": 2,
+          "script": "zht",
+          "kind": "speech",
+          "enclosed": true,
+          "source_text": "我聽見東邊有聲音在學習！",
+          "expected_english": "I hear sounds of studying over in the east!",
+          "region_ids": [
+            "zht-r2"
+          ]
+        }
+      ]
+    },
+    {
+      "sample_id": "SEAM_POSITIVE",
+      "fixture_id": "SEAM",
+      "seam_type": "positive",
+      "reading_direction": "vertical-strip",
+      "language": "ko",
+      "description": "One speech balloon split across two unequal-width images (800x600 and 960x640).",
+      "images": [
+        {
+          "image_id": "seam_pos_top",
+          "path": "images/seam_pos_top.png",
+          "width": 800,
+          "height": 600,
+          "is_blank": false,
+          "seam_role": "top",
+          "regions": [
+            {
+              "region_id": "seam-pos-top-r1",
+              "group_id": "seam-pos-g1",
+              "panel_id": "panel-1",
+              "kind": "speech",
+              "script": "ko",
+              "vertical": false,
+              "enclosed": true,
+              "source_text": "오늘 밤에 출발한다!",
+              "text_box": {
+                "x": 0.3925,
+                "y": 0.86,
+                "width": 0.21625,
+                "height": 0.14
+              },
+              "safe_area": {
+                "x": 0.27875,
+                "y": 0.796667,
+                "width": 0.4425,
+                "height": 0.203333
+              }
+            }
+          ]
+        },
+        {
+          "image_id": "seam_pos_bot",
+          "path": "images/seam_pos_bot.png",
+          "width": 960,
+          "height": 640,
+          "is_blank": false,
+          "seam_role": "bottom",
+          "regions": [
+            {
+              "region_id": "seam-pos-bot-r1",
+              "group_id": "seam-pos-g1",
+              "panel_id": "panel-1",
+              "kind": "speech",
+              "script": "ko",
+              "vertical": false,
+              "enclosed": true,
+              "source_text": "오늘 밤에 출발한다!",
+              "text_box": {
+                "x": 0.392708,
+                "y": 0.0,
+                "width": 0.215625,
+                "height": 0.053125
+              },
+              "safe_area": {
+                "x": 0.279167,
+                "y": 0.0,
+                "width": 0.441667,
+                "height": 0.228125
+              }
+            }
+          ]
+        }
+      ],
+      "groups": [
+        {
+          "group_id": "seam-pos-g1",
+          "order": 1,
+          "script": "ko",
+          "kind": "speech",
+          "enclosed": true,
+          "source_text": "오늘 밤에 출발한다!",
+          "expected_english": "We head out tonight!",
+          "region_ids": [
+            "seam-pos-top-r1",
+            "seam-pos-bot-r1"
+          ]
+        }
+      ]
+    },
+    {
+      "sample_id": "SEAM_NEGATIVE",
+      "fixture_id": "SEAM",
+      "seam_type": "negative",
+      "reading_direction": "vertical-strip",
+      "language": "ko",
+      "description": "Two separate adjacent enclosed bubbles across two files that must remain distinct.",
+      "images": [
+        {
+          "image_id": "seam_neg_top",
+          "path": "images/seam_neg_top.png",
+          "width": 800,
+          "height": 600,
+          "is_blank": false,
+          "seam_role": "top",
+          "regions": [
+            {
+              "region_id": "seam-neg-r1",
+              "group_id": "seam-neg-g1",
+              "panel_id": "panel-1",
+              "kind": "speech",
+              "script": "ko",
+              "vertical": false,
+              "enclosed": true,
+              "source_text": "첫 번째 대화",
+              "text_box": {
+                "x": 0.36875,
+                "y": 0.708333,
+                "width": 0.2625,
+                "height": 0.081667
+              },
+              "safe_area": {
+                "x": 0.305,
+                "y": 0.623333,
+                "width": 0.39,
+                "height": 0.236667
+              }
+            }
+          ]
+        },
+        {
+          "image_id": "seam_neg_bot",
+          "path": "images/seam_neg_bot.png",
+          "width": 800,
+          "height": 600,
+          "is_blank": false,
+          "seam_role": "bottom",
+          "regions": [
+            {
+              "region_id": "seam-neg-r2",
+              "group_id": "seam-neg-g2",
+              "panel_id": "panel-2",
+              "kind": "speech",
+              "script": "ko",
+              "vertical": false,
+              "enclosed": true,
+              "source_text": "두 번째 대화",
+              "text_box": {
+                "x": 0.36875,
+                "y": 0.225,
+                "width": 0.2625,
+                "height": 0.081667
+              },
+              "safe_area": {
+                "x": 0.305,
+                "y": 0.14,
+                "width": 0.39,
+                "height": 0.236667
+              }
+            }
+          ]
+        }
+      ],
+      "groups": [
+        {
+          "group_id": "seam-neg-g1",
+          "order": 1,
+          "script": "ko",
+          "kind": "speech",
+          "enclosed": true,
+          "source_text": "첫 번째 대화",
+          "expected_english": "First line of dialogue",
+          "region_ids": [
+            "seam-neg-r1"
+          ]
+        },
+        {
+          "group_id": "seam-neg-g2",
+          "order": 2,
+          "script": "ko",
+          "kind": "speech",
+          "enclosed": true,
+          "source_text": "두 번째 대화",
+          "expected_english": "Second line of dialogue",
+          "region_ids": [
+            "seam-neg-r2"
+          ]
+        }
+      ]
+    },
+    {
+      "sample_id": "ART_SCENE",
+      "fixture_id": "ART",
+      "reading_direction": "rtl",
+      "language": "ja",
+      "description": "Gradient artwork with unboxed narration and sound effect; artwork must not be erased.",
+      "images": [
+        {
+          "image_id": "art_scene_1",
+          "path": "images/art_scene.png",
+          "width": 900,
+          "height": 1100,
+          "is_blank": false,
+          "regions": [
+            {
+              "region_id": "art-r1",
+              "group_id": "art-g1",
+              "panel_id": "panel-1",
+              "kind": "narration",
+              "script": "ja",
+              "vertical": false,
+              "enclosed": false,
+              "source_text": "夜が明ける",
+              "text_box": {
+                "x": 0.096667,
+                "y": 0.112727,
+                "width": 0.217778,
+                "height": 0.044545
+              },
+              "safe_area": null
+            },
+            {
+              "region_id": "art-r2",
+              "group_id": "art-g2",
+              "panel_id": "panel-1",
+              "kind": "sfx",
+              "script": "ja",
+              "vertical": false,
+              "enclosed": false,
+              "source_text": "ドゴォッ",
+              "text_box": {
+                "x": 0.391111,
+                "y": 0.457273,
+                "width": 0.257778,
+                "height": 0.06
+              },
+              "safe_area": null
+            }
+          ]
+        }
+      ],
+      "groups": [
+        {
+          "group_id": "art-g1",
+          "order": 1,
+          "script": "ja",
+          "kind": "narration",
+          "enclosed": false,
+          "source_text": "夜が明ける",
+          "expected_english": "Dawn begins to break.",
+          "region_ids": [
+            "art-r1"
+          ]
+        },
+        {
+          "group_id": "art-g2",
+          "order": 2,
+          "script": "ja",
+          "kind": "sfx",
+          "enclosed": false,
+          "source_text": "ドゴォッ",
+          "expected_english": "RUMBLE!",
+          "region_ids": [
+            "art-r2"
+          ]
+        }
+      ]
+    },
+    {
+      "sample_id": "ART_BLANK",
+      "fixture_id": "ART",
+      "reading_direction": "rtl",
+      "language": "unknown",
+      "description": "Blank page with no dialogue or regions; must remain pixel-identical.",
+      "images": [
+        {
+          "image_id": "art_blank_1",
+          "path": "images/art_blank.png",
+          "width": 800,
+          "height": 1000,
+          "is_blank": true,
+          "regions": []
+        }
+      ],
+      "groups": []
+    }
+  ]
+}
