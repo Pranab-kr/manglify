@@ -41,7 +41,10 @@ ENGLISH_FONT_CANDIDATES = (
     WINDOWS_FONTS_DIR / "arial.ttf",
     WINDOWS_FONTS_DIR / "segoeui.ttf",
     Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
+    Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
     Path("/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"),
+    Path("/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf"),
+    Path("/usr/share/fonts/noto/NotoSans-Bold.ttf"),
 )
 
 
@@ -72,31 +75,38 @@ class AcceleratorState:
     reason: str | None = None
 
 
-def _register_windows_nvidia_dlls() -> None:
-    """Ensure pip-installed nvidia/*/bin DLLs (cuDNN 9 engines, cuBLAS) are discoverable on Windows."""
-    if sys.platform != "win32":
-        return
+def _register_nvidia_cuda_libs() -> None:
+    """Ensure pip-installed nvidia CUDA/cuDNN shared libraries are discoverable on Windows and Linux."""
+    subdir = "bin" if sys.platform == "win32" else "lib"
     candidates: list[Path] = []
     for sp in [*site.getsitepackages(), *sys.path]:
         nv = Path(sp) / "nvidia"
         if nv.is_dir():
-            for bin_dir in nv.glob("*/bin"):
-                if bin_dir.is_dir():
-                    candidates.append(bin_dir)
+            for lib_dir in nv.glob(f"*/{subdir}"):
+                if lib_dir.is_dir():
+                    candidates.append(lib_dir)
     if not candidates:
         return
-    existing_path = os.environ.get("PATH", "")
-    new_dirs: list[str] = []
-    for d in candidates:
-        s = str(d)
-        if s not in new_dirs:
-            new_dirs.append(s)
-            if hasattr(os, "add_dll_directory"):
-                try:
-                    os.add_dll_directory(s)
-                except OSError:
-                    pass
-    os.environ["PATH"] = os.pathsep.join(new_dirs) + os.pathsep + existing_path
+
+    if sys.platform == "win32":
+        existing_path = os.environ.get("PATH", "")
+        new_dirs: list[str] = []
+        for d in candidates:
+            s = str(d)
+            if s not in new_dirs:
+                new_dirs.append(s)
+                if hasattr(os, "add_dll_directory"):
+                    try:
+                        os.add_dll_directory(s)
+                    except OSError:
+                        pass
+        os.environ["PATH"] = os.pathsep.join(new_dirs) + os.pathsep + existing_path
+    elif sys.platform.startswith("linux"):
+        existing_ld = os.environ.get("LD_LIBRARY_PATH", "")
+        existing_parts = [p for p in existing_ld.split(os.pathsep) if p]
+        new_dirs = [str(d) for d in candidates if str(d) not in existing_parts]
+        if new_dirs:
+            os.environ["LD_LIBRARY_PATH"] = os.pathsep.join(new_dirs + existing_parts)
 
 
 def _cuda_provider_list() -> list[Any]:
@@ -134,7 +144,7 @@ def resolve_execution_providers(
     available = [] if simulate_cuda_unavailable else ort.get_available_providers()
     if "CUDAExecutionProvider" in available:
         try:
-            _register_windows_nvidia_dlls()
+            _register_nvidia_cuda_libs()
             if hasattr(ort, "preload_dlls"):
                 ort.preload_dlls()
             return AcceleratorState(

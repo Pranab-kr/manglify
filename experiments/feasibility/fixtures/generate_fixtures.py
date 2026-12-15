@@ -17,8 +17,13 @@ if str(FEASIBILITY_DIR) not in sys.path:
 from manifests import load_manifest  # noqa: E402
 
 WINDOWS_FONTS_DIR = Path("C:/Windows/Fonts")
+LINUX_FONT_DIRS = (
+    Path("/usr/share/fonts"),
+    Path("/usr/local/share/fonts"),
+    Path.home() / ".local" / "share" / "fonts",
+)
 
-FONT_CANDIDATES: dict[str, tuple[str, ...]] = {
+WINDOWS_FONT_CANDIDATES: dict[str, tuple[str, ...]] = {
     "ja": ("YuGothB.ttc", "YuGothM.ttc", "msgothic.ttc"),
     "ko": ("malgunbd.ttf", "malgun.ttf"),
     "zhs": ("msyhbd.ttc", "msyh.ttc", "simsun.ttc"),
@@ -26,13 +31,74 @@ FONT_CANDIDATES: dict[str, tuple[str, ...]] = {
     "en": ("arialbd.ttf", "arial.ttf", "segoeui.ttf"),
 }
 
+LINUX_FONT_CANDIDATES: dict[str, tuple[str, ...]] = {
+    "ja": (
+        "NotoSansCJK-Bold.ttc",
+        "NotoSansCJK-Regular.ttc",
+        "NotoSansJP-Bold.otf",
+        "NotoSansJP-Regular.otf",
+        "IPAGothic.ttf",
+        "ipag.ttf",
+    ),
+    "ko": (
+        "NotoSansCJK-Bold.ttc",
+        "NotoSansCJK-Regular.ttc",
+        "NotoSansKR-Bold.otf",
+        "NanumGothicBold.ttf",
+        "NanumGothic.ttf",
+    ),
+    "zhs": (
+        "NotoSansCJK-Bold.ttc",
+        "NotoSansCJK-Regular.ttc",
+        "NotoSansSC-Bold.otf",
+        "wqy-zenhei.ttc",
+        "wqy-microhei.ttc",
+    ),
+    "zht": (
+        "NotoSansCJK-Bold.ttc",
+        "NotoSansCJK-Regular.ttc",
+        "NotoSansTC-Bold.otf",
+        "wqy-zenhei.ttc",
+    ),
+    "en": (
+        "DejaVuSans-Bold.ttf",
+        "LiberationSans-Bold.ttf",
+        "NotoSans-Bold.ttf",
+        "DejaVuSans.ttf",
+    ),
+}
+
+_LINUX_FONT_INDEX: dict[str, Path] | None = None
+
+
+def _build_linux_font_index() -> dict[str, Path]:
+    global _LINUX_FONT_INDEX
+    if _LINUX_FONT_INDEX is None:
+        index: dict[str, Path] = {}
+        for root in LINUX_FONT_DIRS:
+            if not root.is_dir():
+                continue
+            for path in root.rglob("*"):
+                if path.suffix.lower() in {".ttf", ".ttc", ".otf"} and path.name not in index:
+                    index[path.name] = path
+        _LINUX_FONT_INDEX = index
+    return _LINUX_FONT_INDEX
+
 
 def resolve_font(script: str, size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    """Resolve a deterministic system font for the target script."""
-    for name in FONT_CANDIDATES.get(script, ()):
-        candidate = WINDOWS_FONTS_DIR / name
-        if candidate.is_file():
+    """Resolve a deterministic system font for the target script on Windows or Linux."""
+    if sys.platform == "win32" or WINDOWS_FONTS_DIR.is_dir():
+        for name in WINDOWS_FONT_CANDIDATES.get(script, ()):
+            candidate = WINDOWS_FONTS_DIR / name
+            if candidate.is_file():
+                return ImageFont.truetype(str(candidate), size=size)
+
+    linux_index = _build_linux_font_index()
+    for name in LINUX_FONT_CANDIDATES.get(script, ()):
+        candidate = linux_index.get(name)
+        if candidate is not None and candidate.is_file():
             return ImageFont.truetype(str(candidate), size=size)
+
     return ImageFont.load_default(size=size)
 
 

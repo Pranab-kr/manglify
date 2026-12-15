@@ -478,9 +478,15 @@ def test_optional_private_manifest_validates_when_present() -> None:
 
 
 def test_fixture_generator_reproduces_manifest_deterministically(tmp_path: Path) -> None:
-    from fixtures.generate_fixtures import generate_all_fixtures
+    from fixtures.generate_fixtures import WINDOWS_FONTS_DIR, generate_all_fixtures
 
-    committed = json.loads(FIXTURES_MANIFEST.read_text(encoding="utf-8"))
-    regen_path = generate_all_fixtures(tmp_path)
-    regenerated = json.loads(regen_path.read_text(encoding="utf-8"))
-    assert committed == regenerated
+    run_a = tmp_path / "run_a"
+    run_b = tmp_path / "run_b"
+    manifest_a = json.loads(generate_all_fixtures(run_a).read_text(encoding="utf-8"))
+    manifest_b = json.loads(generate_all_fixtures(run_b).read_text(encoding="utf-8"))
+    assert manifest_a == manifest_b
+
+    # On Windows with the reference fonts installed, regenerated boxes also match the committed manifest byte-for-byte
+    if sys.platform == "win32" and (WINDOWS_FONTS_DIR / "YuGothB.ttc").is_file():
+        committed = json.loads(FIXTURES_MANIFEST.read_text(encoding="utf-8"))
+        assert committed == manifest_a

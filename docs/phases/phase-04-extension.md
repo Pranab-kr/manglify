@@ -2,7 +2,7 @@
 
 > For agentic workers, use the executing-plans skill to work through the checkboxes in order.
 
-**Goal** — Translate user-selected images on Chrome desktop, Firefox desktop and Firefox Android.
+**Goal** — Translate user-selected images on Chrome desktop (Windows and Linux), Firefox desktop (Windows and Linux) and Firefox Android.
 
 **Architecture** — The background owns trusted state, jobs and network access. A content script discovers authorized images and positions isolated overlays.
 
@@ -40,5 +40,5 @@ Check activation after a fresh install, cross-origin denial, stale tabs, mobile 
 ## Verification gate
 
 - [ ] Run `pnpm --filter @manglify/extension test`, `pnpm --filter @manglify/extension build:chrome` and `pnpm --filter @manglify/extension build:firefox`. Inspect both manifests.
-- [ ] Install the builds on Chrome desktop and Firefox desktop. Create a `test:android` script that invokes `web-ext run --target=firefox-android` with the actual Firefox build directory and a connected ADB device. Run `pnpm --filter @manglify/extension test:android` and record the device selection arguments.
+- [ ] Install the builds on Chrome desktop and Firefox desktop (covering Windows and Linux; record any untested desktop OS explicitly). Create a `test:android` script that invokes `web-ext run --target=firefox-android` with the actual Firefox build directory and a connected ADB device. Run `pnpm --filter @manglify/extension test:android` and record the device selection arguments.
 - [ ] On every required browser complete JA, KO and a Chinese page, a manual selection, denied permission, rotation or resize, compare, cancellation and reopening from cache. Include a long strip on Android. Missing Android evidence keeps this phase open.

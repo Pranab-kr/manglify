@@ -200,8 +200,17 @@ class VramMonitor:
 
 def _peak_ram_mib() -> float:
     mi = psutil.Process().memory_info()
-    peak = getattr(mi, "peak_wset", mi.rss)
-    return round(max(mi.rss, peak) / (1024 * 1024), 2)
+    peak_bytes = max(mi.rss, getattr(mi, "peak_wset", mi.rss))
+    if sys.platform.startswith("linux"):
+        try:
+            import resource
+
+            # On Linux, ru_maxrss is reported in KiB
+            ru_maxrss_bytes = int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss) * 1024
+            peak_bytes = max(peak_bytes, ru_maxrss_bytes)
+        except Exception:
+            pass
+    return round(peak_bytes / (1024 * 1024), 2)
 
 
 def _current_ram_mib() -> float:

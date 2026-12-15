@@ -26,14 +26,14 @@ Check unexpected permissions, missing Android installation evidence, cold-start 
 
 ## 2. Verify devices and privacy
 
-- [ ] Create `docs/results/browser-matrix.md` with browser version, OS, device, artifact hash, installation route, permission outcome, overlay accuracy, memory behavior and known limitations. Repeat Phase 4 on Chrome desktop, Firefox desktop and Firefox Android. Include restart, revocation, offline inference and a long chapter.
+- [ ] Create `docs/results/browser-matrix.md` with browser version, OS (Windows, Linux, Android, iOS), device, artifact hash, installation route, permission outcome, overlay accuracy, memory behavior and known limitations. Repeat Phase 4 on Chrome desktop (Windows and Linux), Firefox desktop (Windows and Linux) and Firefox Android. Include restart, revocation, offline inference and a long chapter.
 - [ ] Test Edge desktop, Brave desktop and Edge Android where available. Report Lemur and Quetta separately as experimental. Record missing coverage explicitly. Repeat the Phase 5 web reader and export checks on desktop, iOS and Android.
 - [ ] Compare actual requests, permissions, temporary storage, diagnostics, caches and deletion controls to [privacy requirements](../PRIVACY.md). Verify first-run consent, changed destinations and revoked permissions. Confirm hosted ingress never buffers private images to disk before making a memory-only claim.
 - [ ] Draft `apps/web/src/app/privacy/` and release listings from observed behavior. Include route-specific disclosures, limitations, support contacts and deletion steps. Use authorized sample artwork for screenshots.
 
 ## 3. Package local and paired deployments
 
-- [ ] Add `services/ai-worker/Dockerfile`, `compose.yaml` and `docs/SELF_HOSTING.md`. Provide a CPU profile, loopback binding, explicit model preparation, health check, bounded streams and recovery instructions. Include CUDA only for qualified profiles. Keep external GPU hosting optional pending retention and authentication checks.
+- [ ] Add `services/ai-worker/Dockerfile`, `compose.yaml` and `docs/SELF_HOSTING.md`. Document both native Linux/Windows `uv` execution and Docker Compose self-hosting, with a CPU profile, loopback binding, explicit model preparation, health check, bounded streams and recovery instructions. Include CUDA only for qualified profiles (noting NVIDIA Container Toolkit on Linux). Keep external GPU hosting optional pending retention and authentication checks.
 - [ ] Create `docs/MOBILE_LOCAL_LLM_GUIDE.md` for Firefox Android connecting to a paired PC using a private network such as Tailscale, authenticated services and restricted origins. Test loss of connectivity and removal of pairing. Document that phone loopback refers to the phone.
 - [ ] Document a production web deployment with no provider secrets in client bundles and an explicit destination policy. Include upgrade, cache migration, rollback and deletion procedures. Prepare distribution artifacts separately from any public submission.
 

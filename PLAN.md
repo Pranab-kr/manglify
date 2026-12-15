@@ -26,13 +26,14 @@ This table owns phase status. Each phase has its own checklist, verification com
 - **Optional routes** — Direct vision sends pixels to a vision provider with separate consent. A fallback provider requires explicit destination consent. A local-only setting disallows cloud routing. Provider restrictions and missing capabilities must be visible.
 - **Reading** — Support right-to-left pages, left-to-right pages and vertical strips. Begin with one page. Prefetch and automatic site activation are opt-in. Include accessible manual selection for missed regions.
 - **Web files** — Images, folders and CBZ/ZIP form the baseline. CBR support depends on a tested browser decoder. Display a useful unsupported-format message otherwise.
+- **Host OS targets** — Support **Linux** (x86_64) and **Windows** (x86_64) for the local Python OCR worker (CPU baseline + optional NVIDIA CUDA), desktop browser extensions, web reader, and local LLM pairing (Ollama / LM Studio). CI runs on Linux (`ubuntu-latest`) and self-hosting ships as Linux containers via Docker Compose.
 - **Later work** — Safari extension packaging, native apps, account sync and a managed translation proxy are outside this release. Keep provider credentials out of settings transfers.
 
 ## Browser targets
 
 | Priority | Targets | Acceptance rule |
 | --- | --- | --- |
-| Required | Chrome desktop, Firefox desktop, Firefox Android | Test each in Phase 4 and repeat with release builds. A resized desktop window cannot establish Android support. |
+| Required | Chrome desktop (Windows and Linux), Firefox desktop (Windows and Linux), Firefox Android | Test each in Phase 4 and repeat with release builds. Record tested OS and browser versions. A resized desktop window cannot establish Android support. |
 | Secondary | Edge desktop, Brave desktop, Edge Android | Record installation method and tested versions. Claim support only after a successful device run. |
 | Experimental | Lemur, Quetta | Publish limitations per tested build. Keep failures separate from required targets. |
 | Web reader | Desktop Chromium and Firefox, Android and iOS browsers | Test local file selection, reading, correction and export on real mobile browsers. |

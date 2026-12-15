@@ -20,7 +20,7 @@ Check disk spooling, compressed oversized images, false bubble merges, unknown s
 
 ## 1. Bound the worker
 
-- [ ] Create `services/ai-worker/pyproject.toml`, lockfile and `app/settings.py`. Configure device, model directory, queue and pixel limits, allowed origins and pairing credentials. Use the measured profile and keep CPU installation independent of CUDA.
+- [ ] Create `services/ai-worker/pyproject.toml`, cross-platform lockfile (`linux` x86_64 and `win32` AMD64) and `app/settings.py`. Configure device, model directory, queue and pixel limits, allowed origins and pairing credentials. Use the measured profile and keep CPU installation independent of CUDA.
 - [ ] Write `tests/test_api.py` against `contracts/v1/`. Send valid, chunked oversized, mislabeled and corrupt bodies, disallowed origins and unauthorized remote requests. Expect the documented status codes and sanitized responses.
 - [ ] Implement `app/main.py`, `schemas.py` and `ingress.py`. Read a bounded [request stream](https://www.starlette.io/requests/) directly. Avoid multipart spooling, since [FastAPI UploadFile](https://fastapi.tiangolo.com/tutorial/request-files/) may use disk. Enforce bytes while reading, verify dimensions before full decode and release buffers on every exit.
 - [ ] Implement `GET /health`, `POST /api/v1/ocr` and explicit model preparation in `app/prepare.py`. Disable automatic network downloads during requests. Return overload promptly when the queue fills. Do not accept provider settings.
@@ -36,5 +36,5 @@ Check disk spooling, compressed oversized images, false bubble merges, unknown s
 ## Verification gate
 
 - [ ] Run `uv sync --project services/ai-worker --locked`, `uv run --project services/ai-worker ruff check services/ai-worker` and `uv run --project services/ai-worker pytest services/ai-worker/tests`. Confirm contract parity, correct grouping and no retained images.
-- [ ] From the root run `uv run --directory services/ai-worker python -m app.prepare` followed by `uv run --directory services/ai-worker uvicorn app.main:app --host 127.0.0.1 --port 8000`. Check `Invoke-RestMethod http://127.0.0.1:8000/health` in another PowerShell session.
+- [ ] From the root run `uv run --directory services/ai-worker python -m app.prepare` followed by `uv run --directory services/ai-worker uvicorn app.main:app --host 127.0.0.1 --port 8000`. Verify `GET /health` in another terminal (`curl -fsS http://127.0.0.1:8000/health` on Linux/macOS or `Invoke-RestMethod http://127.0.0.1:8000/health` in PowerShell).
 - [ ] Run the Phase 0 samples against the real worker using `uv run --directory services/ai-worker python -m app.smoke`, implemented alongside the API tests. Compare per-script accuracy, memory and timings with the recorded baseline. Include the supported CPU profile.
