@@ -1,0 +1,260 @@
+"""Line-to-bubble grouping, panel assignment, reading order, and coordinate normalization."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from typing import Any
+
+import numpy as np
+
+from app.pipeline.segmenter import (
+    BubbleInterior,
+    PanelRegion,
+    box_iou,
+    estimate_bubble_interior,
+)
+from app.pipeline.slicer import TileDetection
+from app.schemas import ReadingDirection
+
+
+@dataclass
+class GroupedRegion:
+    """Logical dialogue/caption/SFX region ready for OCR and contract serialization."""
+
+    text_box: tuple[int, int, int, int]
+    inner_box: tuple[int, int, int, int] | None
+    contour_box: tuple[int, int, int, int] | None
+    enclosed: bool
+    fill_hex: str | None
+    ink_hex: str | None
+    vertical: bool
+    panel_id: str | None
+    detections: list[TileDetection]
+
+
+def normalize_pixel_box(
+    box: tuple[int, int, int, int],
+    img_w: int,
+    img_h: int,
+) -> dict[str, float]:
+    """Map pixel box (x1, y1, x2, y2) to strict normalized [0, 1] upright coordinates."""
+    if img_w <= 0 or img_h <= 0:
+        raise ValueError("Image dimensions must be positive")
+
+    x1 = max(0, min(img_w - 1, int(box[0])))
+    y1 = max(0, min(img_h - 1, int(box[1])))
+    x2 = max(x1 + 1, min(img_w, int(box[2])))
+    y2 = max(y1 + 1, min(img_h, int(box[3])))
+
+    nx = round(x1 / img_w, 6)
+    ny = round(y1 / img_h, 6)
+    if nx >= 1.0:
+        nx = max(0.0, min(math.nextafter(1.0, 0.0), round((img_w - 1) / img_w, 6)))
+    if ny >= 1.0:
+        ny = max(0.0, min(math.nextafter(1.0, 0.0), round((img_h - 1) / img_h, 6)))
+
+    nw = round(max(1e-6, min(1.0 - nx, (x2 - x1) / img_w)), 6)
+    nh = round(max(1e-6, min(1.0 - ny, (y2 - y1) / img_h)), 6)
+
+    if nx + nw > 1.0:
+        nw = math.nextafter(1.0 - nx, 0.0)
+    if ny + nh > 1.0:
+        nh = math.nextafter(1.0 - ny, 0.0)
+
+    return {
+        "x": nx,
+        "y": ny,
+        "width": nw,
+        "height": nh,
+    }
+
+
+def _box_in_mask_ratio(
+    box: tuple[int, int, int, int],
+    interior: BubbleInterior,
+) -> float:
+    if interior.mask_roi is None:
+        return 0.0
+    ox, oy = interior.roi_origin
+    mh, mw = interior.mask_roi.shape[:2]
+    lx1 = max(0, min(mw, box[0] - ox))
+    ly1 = max(0, min(mh, box[1] - oy))
+    lx2 = max(0, min(mw, box[2] - ox))
+    ly2 = max(0, min(mh, box[3] - oy))
+    if lx2 <= lx1 or ly2 <= ly1:
+        return 0.0
+    box_area = float(max(1, (box[2] - box[0]) * (box[3] - box[1])))
+    inside = float(np.sum(interior.mask_roi[ly1:ly2, lx1:lx2] > 0))
+    return inside / box_area
+
+
+def _mask_iou(a: BubbleInterior, b: BubbleInterior) -> float:
+    if a.mask_roi is None or b.mask_roi is None:
+        return 0.0
+    ax1, ay1 = a.roi_origin
+    ah, aw = a.mask_roi.shape[:2]
+    ax2, ay2 = ax1 + aw, ay1 + ah
+
+    bx1, by1 = b.roi_origin
+    bh, bw = b.mask_roi.shape[:2]
+    bx2, by2 = bx1 + bw, by1 + bh
+
+    ix1, iy1 = max(ax1, bx1), max(ay1, by1)
+    ix2, iy2 = min(ax2, bx2), min(ay2, by2)
+    if ix2 <= ix1 or iy2 <= iy1:
+        return 0.0
+
+    sub_a = a.mask_roi[iy1 - ay1 : iy2 - ay1, ix1 - ax1 : ix2 - ax1] > 0
+    sub_b = b.mask_roi[iy1 - by1 : iy2 - by1, ix1 - bx1 : ix2 - bx1] > 0
+    inter = float(np.sum(sub_a & sub_b))
+    if inter <= 0.0:
+        return 0.0
+    area_a = float(np.sum(a.mask_roi > 0))
+    area_b = float(np.sum(b.mask_roi > 0))
+    union = area_a + area_b - inter
+    return inter / max(1.0, union)
+
+
+def assign_panel_id(
+    box: tuple[int, int, int, int],
+    panels: list[PanelRegion] | None,
+) -> str | None:
+    """Assign the enclosing panel ID when the region center falls within a detected panel."""
+    if not panels:
+        return None
+    cx = (box[0] + box[2]) / 2.0
+    cy = (box[1] + box[3]) / 2.0
+    for panel in panels:
+        px1, py1, px2, py2 = panel.box
+        if px1 <= cx <= px2 and py1 <= cy <= py2:
+            return panel.panel_id
+    return None
+
+
+def _is_same_bubble(
+    item_box: tuple[int, int, int, int],
+    item_est: BubbleInterior,
+    grp_est: BubbleInterior,
+) -> bool:
+    if not grp_est.enclosed or grp_est.contour_box is None:
+        return False
+
+    if item_est.enclosed and item_est.contour_box is not None:
+        if _mask_iou(item_est, grp_est) >= 0.60:
+            return True
+        if box_iou(item_est.contour_box, grp_est.contour_box) >= 0.72:
+            return _box_in_mask_ratio(item_box, grp_est) >= 0.60
+        return False
+
+    # Small sub-region (e.g. furigana fragment) whose local crop didn't resolve independently
+    return _box_in_mask_ratio(item_box, grp_est) >= 0.75
+
+
+def _sort_groups(
+    groups: list[GroupedRegion],
+    img_w: int,
+    img_h: int,
+    reading_direction: ReadingDirection,
+    panels: list[PanelRegion] | None,
+) -> list[GroupedRegion]:
+    panel_rank: dict[str, tuple[int, int, int]] = {}
+    if panels:
+        if reading_direction == "rtl":
+            ordered_panels = sorted(
+                panels,
+                key=lambda p: (
+                    ((p.box[1] + p.box[3]) // 2) // max(1, img_h // 3),
+                    -((p.box[0] + p.box[2]) // 2),
+                    p.box[1],
+                ),
+            )
+        elif reading_direction == "vertical-strip":
+            ordered_panels = sorted(panels, key=lambda p: (p.box[1], p.box[0]))
+        else:
+            ordered_panels = sorted(
+                panels,
+                key=lambda p: (
+                    ((p.box[1] + p.box[3]) // 2) // max(1, img_h // 3),
+                    p.box[0],
+                    p.box[1],
+                ),
+            )
+        for rank, panel in enumerate(ordered_panels):
+            panel_rank[panel.panel_id] = (rank, panel.box[1], panel.box[0])
+
+    def _key(grp: GroupedRegion) -> tuple[Any, ...]:
+        x1, y1, x2, y2 = grp.text_box
+        cx = (x1 + x2) / 2.0
+        p_idx = panel_rank[grp.panel_id][0] if grp.panel_id in panel_rank else 10**6
+        if reading_direction == "rtl":
+            half_band = 0 if cx >= img_w * 0.5 else 1
+            return (p_idx, half_band, y1, -x1)
+        if reading_direction == "vertical-strip":
+            return (p_idx, y1, x1)
+        row_band = y1 // max(1, img_h // 2)
+        return (p_idx, row_band, x1, y1)
+
+    return sorted(groups, key=_key)
+
+
+def group_detections(
+    rgb: np.ndarray,
+    dets: list[TileDetection],
+    reading_direction: ReadingDirection,
+    *,
+    panels: list[PanelRegion] | None = None,
+) -> list[GroupedRegion]:
+    """Group detections belonging to the same verified bubble interior without false merges."""
+    if not dets:
+        return []
+    img_h, img_w = rgb.shape[:2]
+
+    enriched: list[tuple[TileDetection, BubbleInterior]] = [
+        (det, estimate_bubble_interior(rgb, det.box, panels=panels))
+        for det in dets
+    ]
+    # Larger detections establish enclosing bubble interiors before small furigana fragments
+    enriched.sort(
+        key=lambda item: -(
+            (item[0].box[2] - item[0].box[0]) * (item[0].box[3] - item[0].box[1])
+        )
+    )
+
+    clusters: list[tuple[list[TileDetection], BubbleInterior]] = []
+    for det, est in enriched:
+        placed = False
+        for c_dets, c_est in clusters:
+            if _is_same_bubble(det.box, est, c_est):
+                c_dets.append(det)
+                placed = True
+                break
+        if not placed:
+            clusters.append(([det], est))
+
+    groups: list[GroupedRegion] = []
+    for c_dets, c_est in clusters:
+        tb = (
+            min(d.box[0] for d in c_dets),
+            min(d.box[1] for d in c_dets),
+            max(d.box[2] for d in c_dets),
+            max(d.box[3] for d in c_dets),
+        )
+        is_vertical = ((tb[3] - tb[1]) > (tb[2] - tb[0]) * 1.4) or any(
+            (d.box[3] - d.box[1]) > (d.box[2] - d.box[0]) * 1.4 for d in c_dets
+        )
+        groups.append(
+            GroupedRegion(
+                text_box=tb,
+                inner_box=c_est.inner_box if c_est.enclosed else None,
+                contour_box=c_est.contour_box if c_est.enclosed else None,
+                enclosed=c_est.enclosed,
+                fill_hex=c_est.fill_hex if c_est.enclosed else None,
+                ink_hex=c_est.ink_hex if c_est.enclosed else None,
+                vertical=is_vertical,
+                panel_id=assign_panel_id(tb, panels),
+                detections=c_dets,
+            )
+        )
+
+    return _sort_groups(groups, img_w, img_h, reading_direction, panels)

@@ -1,0 +1,288 @@
+"""Panel frame detection and enclosed speech-bubble interior estimation."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import cv2
+import numpy as np
+
+
+@dataclass(frozen=True)
+class PanelRegion:
+    """Detected rectangular comic/webtoon panel bounds in full-image pixels."""
+
+    panel_id: str
+    box: tuple[int, int, int, int]
+
+
+@dataclass
+class BubbleInterior:
+    """Estimated bubble interior result excluding balloon borders, tails, and panel frames."""
+
+    enclosed: bool
+    inner_box: tuple[int, int, int, int] | None = None
+    contour_box: tuple[int, int, int, int] | None = None
+    fill_hex: str | None = None
+    ink_hex: str | None = None
+    border_ratio: float = 0.0
+    interior_std: float = 0.0
+    mask_roi: np.ndarray | None = None
+    roi_origin: tuple[int, int] = (0, 0)
+
+
+def box_iou(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> float:
+    """Compute IoU between two (x1, y1, x2, y2) pixel boxes."""
+    ix1 = max(a[0], b[0])
+    iy1 = max(a[1], b[1])
+    ix2 = min(a[2], b[2])
+    iy2 = min(a[3], b[3])
+    if ix2 <= ix1 or iy2 <= iy1:
+        return 0.0
+    inter = float((ix2 - ix1) * (iy2 - iy1))
+    area_a = float(max(1, (a[2] - a[0]) * (a[3] - a[1])))
+    area_b = float(max(1, (b[2] - b[0]) * (b[3] - b[1])))
+    return inter / (area_a + area_b - inter)
+
+
+def _rgb_to_hex(rgb_vals: np.ndarray) -> str:
+    r, g, b = [max(0, min(255, int(round(float(v))))) for v in rgb_vals[:3]]
+    return f"#{r:02X}{g:02X}{b:02X}"
+
+
+def detect_panels(rgb: np.ndarray) -> list[PanelRegion]:
+    """Detect rectangular enclosed comic panel frames distinct from speech bubbles."""
+    h, w = rgb.shape[:2]
+    page_area = float(max(1, w * h))
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+
+    # Panel frames have strong dark rectangular outlines separated by page gutters.
+    border_ink = (gray < 95).astype(np.uint8)
+    contours, _ = cv2.findContours(border_ink, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+
+    candidates: list[tuple[int, int, int, int]] = []
+    for cnt in contours:
+        bx, by, bw, bh = cv2.boundingRect(cnt)
+        if bw < int(w * 0.25) or bh < int(h * 0.16):
+            continue
+        bbox_area = float(bw * bh)
+        if bbox_area < 0.08 * page_area or bbox_area > 0.94 * page_area:
+            continue
+        cnt_area = float(cv2.contourArea(cnt))
+        if cnt_area / max(1.0, bbox_area) < 0.78:
+            continue
+        candidates.append((bx, by, bx + bw, by + bh))
+
+    # Deduplicate overlapping frames, preserving outer frames first
+    candidates.sort(key=lambda b: -((b[2] - b[0]) * (b[3] - b[1])))
+    unique: list[tuple[int, int, int, int]] = []
+    for cand in candidates:
+        if any(box_iou(cand, prev) >= 0.75 for prev in unique):
+            continue
+        unique.append(cand)
+
+    # Deterministic top-to-bottom, left-to-right ordering for panel IDs
+    unique.sort(key=lambda b: (b[1] // max(1, h // 4), b[0], b[1]))
+    return [PanelRegion(panel_id=f"panel-{idx}", box=b) for idx, b in enumerate(unique, start=1)]
+
+
+def _max_inscribed_rect(mask: np.ndarray) -> tuple[int, int, int, int] | None:
+    """Compute a safe interior rectangle inside an arbitrary bubble mask via distance transform."""
+    _, xs = np.where(mask > 0)
+    if len(xs) < 64:
+        return None
+    dist = cv2.distanceTransform(mask.astype(np.uint8), cv2.DIST_L2, 5)
+    max_idx = int(np.argmax(dist))
+    cy, cx = divmod(max_idx, mask.shape[1])
+    max_r = float(dist[cy, cx])
+    if max_r < 8.0:
+        return None
+
+    half = max(4, int(max_r * 0.65))
+    x1 = max(0, cx - half)
+    x2 = min(mask.shape[1], cx + half)
+    y1 = max(0, cy - half)
+    y2 = min(mask.shape[0], cy + half)
+    while not np.all(mask[y1:y2, x1:x2] > 0) and (x2 - x1 > 12 and y2 - y1 > 12):
+        x1 += 1
+        x2 -= 1
+        y1 += 1
+        y2 -= 1
+
+    if not np.all(mask[y1:y2, x1:x2] > 0):
+        return None
+
+    changed = True
+    while changed:
+        changed = False
+        if x1 > 0 and np.all(mask[y1:y2, x1 - 1] > 0):
+            x1 -= 1
+            changed = True
+        if x2 < mask.shape[1] and np.all(mask[y1:y2, x2] > 0):
+            x2 += 1
+            changed = True
+        if y1 > 0 and np.all(mask[y1 - 1, x1:x2] > 0):
+            y1 -= 1
+            changed = True
+        if y2 < mask.shape[0] and np.all(mask[y2, x1:x2] > 0):
+            y2 += 1
+            changed = True
+
+    pad_x = max(4, int((x2 - x1) * 0.06))
+    pad_y = max(4, int((y2 - y1) * 0.06))
+    if (x2 - x1) - 2 * pad_x >= 16 and (y2 - y1) - 2 * pad_y >= 16:
+        return (x1 + pad_x, y1 + pad_y, x2 - pad_x, y2 - pad_y)
+    return (x1, y1, x2, y2)
+
+
+def estimate_bubble_interior(
+    rgb: np.ndarray,
+    text_box: tuple[int, int, int, int],
+    *,
+    panels: list[PanelRegion] | None = None,
+) -> BubbleInterior:
+    """Estimate safe enclosed speech-bubble interior via contour and uniformity checks."""
+    h, w = rgb.shape[:2]
+    tx1 = max(0, min(w, int(text_box[0])))
+    ty1 = max(0, min(h, int(text_box[1])))
+    tx2 = max(0, min(w, int(text_box[2])))
+    ty2 = max(0, min(h, int(text_box[3])))
+    if tx2 <= tx1 + 2 or ty2 <= ty1 + 2:
+        return BubbleInterior(enclosed=False)
+
+    pad_w = max(260, int((tx2 - tx1) * 2.5))
+    pad_h = max(280, int((ty2 - ty1) * 2.5))
+    rx1 = max(0, tx1 - pad_w)
+    ry1 = max(0, ty1 - pad_h)
+    rx2 = min(w, tx2 + pad_w)
+    ry2 = min(h, ty2 + pad_h)
+    roi = rgb[ry1:ry2, rx1:rx2]
+    roi_gray = cv2.cvtColor(roi, cv2.COLOR_RGB2GRAY)
+
+    t_patch = roi[ty1 - ry1 : ty2 - ry1, tx1 - rx1 : tx2 - rx1]
+    t_gray = cv2.cvtColor(t_patch, cv2.COLOR_RGB2GRAY)
+    bg_luma = float(np.percentile(t_gray, 80))
+    is_light_bubble = bg_luma >= 180.0
+
+    if not is_light_bubble:
+        dark_bg = float(np.percentile(t_gray, 20))
+        if dark_bg > 50.0:
+            return BubbleInterior(enclosed=False)
+        bg_mask = (roi_gray <= 55).astype(np.uint8)
+        bg_rgb_ref = (
+            np.median(t_patch[t_gray <= 55], axis=0)
+            if np.any(t_gray <= 55)
+            else np.array([15.0, 15.0, 15.0])
+        )
+        color_dist = np.linalg.norm(roi.astype(np.float32) - bg_rgb_ref[None, None, :], axis=-1)
+        uniform_mask = ((color_dist <= 28.0) & (bg_mask > 0)).astype(np.uint8)
+        kernel_close = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+        filled = cv2.morphologyEx(uniform_mask, cv2.MORPH_CLOSE, kernel_close)
+    else:
+        light_pixels = t_patch[t_gray >= 210]
+        if len(light_pixels) < 10:
+            return BubbleInterior(enclosed=False)
+        bg_rgb_ref = np.median(light_pixels, axis=0)
+        color_dist = np.linalg.norm(roi.astype(np.float32) - bg_rgb_ref[None, None, :], axis=-1)
+        uniform_mask = ((color_dist <= 22.0) & (roi_gray >= 205)).astype(np.uint8)
+        kernel_close = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+        filled = cv2.morphologyEx(uniform_mask, cv2.MORPH_CLOSE, kernel_close)
+        tb_mask = np.zeros_like(filled)
+        tb_mask[ty1 - ry1 : ty2 - ry1, tx1 - rx1 : tx2 - rx1] = 1
+        outline = (roi_gray < 110) & (tb_mask == 0)
+        filled[outline] = 0
+
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(filled, connectivity=8)
+    local_tx1, local_ty1 = tx1 - rx1, ty1 - ry1
+    local_tx2, local_ty2 = tx2 - rx1, ty2 - ry1
+    tb_labels = labels[local_ty1:local_ty2, local_tx1:local_tx2]
+    nonzero = tb_labels[tb_labels > 0]
+    if len(nonzero) == 0:
+        return BubbleInterior(enclosed=False)
+
+    vals, counts = np.unique(nonzero, return_counts=True)
+    comp_id = int(vals[int(np.argmax(counts))])
+    comp_area = int(stats[comp_id, cv2.CC_STAT_AREA])
+    cx = int(stats[comp_id, cv2.CC_STAT_LEFT])
+    cy = int(stats[comp_id, cv2.CC_STAT_TOP])
+    cw = int(stats[comp_id, cv2.CC_STAT_WIDTH])
+    ch = int(stats[comp_id, cv2.CC_STAT_HEIGHT])
+
+    page_area = float(max(1, w * h))
+    text_area = float(max(1, (tx2 - tx1) * (ty2 - ty1)))
+    rectangularity = float(comp_area) / float(max(1, cw * ch))
+    contour_box = (rx1 + cx, ry1 + cy, rx1 + cx + cw, ry1 + cy + ch)
+
+    # Reject open page background and full-panel frames
+    if comp_area > 0.25 * page_area:
+        return BubbleInterior(enclosed=False)
+    if (
+        (cx == 0 and rx1 == 0)
+        or (cy == 0 and ry1 == 0)
+        or (cx + cw >= roi.shape[1] and rx2 == w)
+        or (cy + ch >= roi.shape[0] and ry2 == h)
+    ):
+        return BubbleInterior(enclosed=False)
+    if (
+        cx == 0 or cy == 0 or cx + cw >= roi.shape[1] or cy + ch >= roi.shape[0]
+    ) and comp_area > 0.12 * page_area:
+        return BubbleInterior(enclosed=False)
+    if rectangularity >= 0.86 and comp_area >= 0.10 * page_area and comp_area / text_area >= 7.0:
+        return BubbleInterior(enclosed=False)
+    if comp_area >= 0.08 * page_area and comp_area / text_area >= 18.0:
+        return BubbleInterior(enclosed=False)
+    if panels and any(box_iou(contour_box, p.box) >= 0.72 for p in panels):
+        return BubbleInterior(enclosed=False)
+
+    comp_mask = (labels == comp_id).astype(np.uint8)
+    dilated = cv2.dilate(comp_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
+    ring = (dilated - comp_mask) > 0
+    if not np.any(ring):
+        return BubbleInterior(enclosed=False)
+    ring_gray = roi_gray[ring]
+    border_ratio = float(np.mean(ring_gray < 150)) if is_light_bubble else float(
+        np.mean(ring_gray > 140)
+    )
+    if border_ratio < 0.60:
+        return BubbleInterior(enclosed=False)
+
+    comp_bg_mask = (comp_mask > 0) & (uniform_mask > 0)
+    if np.sum(comp_bg_mask) < 50:
+        return BubbleInterior(enclosed=False)
+    comp_std = float(np.mean(np.std(roi[comp_bg_mask], axis=0)))
+    if comp_std > 16.0:
+        return BubbleInterior(enclosed=False)
+
+    # Erode perimeter to stay clear of bubble borders and sever thin protruding tails
+    erode_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (13, 13))
+    core_mask = cv2.erode(comp_mask, erode_k)
+    if np.sum(core_mask) < 64:
+        small_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
+        core_mask = cv2.erode(comp_mask, small_k)
+        if np.sum(core_mask) < 64:
+            core_mask = comp_mask
+
+    local_inner = _max_inscribed_rect(core_mask)
+    if local_inner is None:
+        return BubbleInterior(enclosed=False)
+
+    ix1 = rx1 + local_inner[0]
+    iy1 = ry1 + local_inner[1]
+    ix2 = rx1 + local_inner[2]
+    iy2 = ry1 + local_inner[3]
+
+    fill_rgb = np.median(roi[comp_bg_mask], axis=0)
+    fill_hex = _rgb_to_hex(fill_rgb)
+    ink_hex = "#111111" if float(np.mean(fill_rgb)) >= 128.0 else "#FFFFFF"
+
+    return BubbleInterior(
+        enclosed=True,
+        inner_box=(ix1, iy1, ix2, iy2),
+        contour_box=contour_box,
+        fill_hex=fill_hex,
+        ink_hex=ink_hex,
+        border_ratio=round(border_ratio, 3),
+        interior_std=round(comp_std, 3),
+        mask_roi=comp_mask,
+        roi_origin=(rx1, ry1),
+    )

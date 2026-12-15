@@ -1,0 +1,320 @@
+"""Phase 2 TDD tests for tiling, textness filtering, bubble/panel segmentation, and grouping."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+from PIL import Image, ImageDraw, ImageFont
+
+WORKER_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = WORKER_ROOT.parent.parent
+WEIGHTS_DIR = WORKER_ROOT / "weights"
+MANIFEST_PATH = REPO_ROOT / "experiments" / "feasibility" / "fixtures" / "manifest.json"
+
+
+def _weights_present() -> bool:
+    return (WEIGHTS_DIR / "models.json").is_file() and (
+        WEIGHTS_DIR / "det" / "ch_PP-OCRv5_det_mobile.onnx"
+    ).is_file()
+
+
+def _load_cjk_or_default_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    candidates = (
+        Path("C:/Windows/Fonts/malgunbd.ttf"),
+        Path("C:/Windows/Fonts/YuGothB.ttc"),
+        Path("C:/Windows/Fonts/arialbd.ttf"),
+        Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
+        Path("/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"),
+    )
+    for path in candidates:
+        if path.is_file():
+            return ImageFont.truetype(str(path), size=size)
+    return ImageFont.load_default(size=size)
+
+
+def test_slicer_deduplicates_seam_crossing_line_without_merging_distinct_lines() -> None:
+    """1400px/250px tiling merges seam-split/overlapping detections into 1 group."""
+    from app.pipeline.slicer import TileDetection, compute_tile_windows, detect_tiled
+
+    windows = compute_tile_windows(2400, tile_height=1400, overlap=250)
+    assert [(w.y_start, w.y_end) for w in windows] == [(0, 1400), (1150, 2400)]
+
+    rgb = np.full((2400, 900, 3), 255, dtype=np.uint8)
+    call_ranges: list[tuple[int, int]] = []
+
+    def fake_detect(
+        tile_rgb: np.ndarray,
+    ) -> tuple[list[tuple[int, int, int, int]], list[np.ndarray], list[float]]:
+        th = tile_rgb.shape[0]
+        call_ranges.append((tile_rgb.shape[0], tile_rgb.shape[1]))
+        if th == 1400:
+            # Tile 0 [0..1400): top distinct line + line clipped right at seam y=1400
+            boxes = [(200, 1200, 600, 1250), (250, 1378, 650, 1400)]
+        else:
+            # Tile 1 [1150..2400): matching line y=1200..1250 + full seam line (228..280)
+            boxes = [(202, 50, 598, 100), (248, 228, 652, 280)]
+        polys = [
+            np.array([[x1, y1], [x2, y1], [x2, y2], [x1, y2]], dtype=np.float32)
+            for x1, y1, x2, y2 in boxes
+        ]
+        return boxes, polys, [0.92] * len(boxes)
+
+    merged = detect_tiled(rgb, fake_detect, tile_height=1400, overlap=250)
+    assert len(call_ranges) == 2
+    assert len(merged) == 2
+    assert all(isinstance(d, TileDetection) for d in merged)
+    # First distinct line at y~1200..1250
+    assert merged[0].box[1] == 1200 and merged[0].box[3] == 1250
+    # Second line crossing y=1400 seam merged to full span [1378..1430]
+    assert merged[1].box[1] == 1378 and merged[1].box[3] == 1430
+
+
+def test_neighboring_balloons_stay_two_distinct_groups() -> None:
+    """Neighboring enclosed speech bubbles must never be falsely merged even at similar Y."""
+    from app.pipeline.association import group_detections
+    from app.pipeline.slicer import TileDetection
+
+    img = Image.new("RGB", (900, 600), (230, 232, 238))
+    draw = ImageDraw.Draw(img)
+    # Neighboring bubbles close horizontally with overlapping Y ranges
+    draw.ellipse((60, 140, 420, 400), fill=(255, 255, 255), outline=(15, 15, 15), width=4)
+    draw.ellipse((450, 170, 840, 430), fill=(255, 255, 255), outline=(15, 15, 15), width=4)
+    font = _load_cjk_or_default_font(30)
+    draw.text((150, 240), "HELLO 1", font=font, fill=(15, 15, 15))
+    draw.text((550, 270), "HELLO 2", font=font, fill=(15, 15, 15))
+
+    rgb = np.asarray(img)
+    dets = [
+        TileDetection(box=(145, 235, 310, 290), poly=None, score=0.9, tile_idx=0),
+        TileDetection(box=(545, 265, 710, 320), poly=None, score=0.9, tile_idx=0),
+    ]
+    groups = group_detections(rgb, dets, "vertical-strip")
+    assert len(groups) == 2
+    assert groups[0].enclosed is True
+    assert groups[1].enclosed is True
+    assert groups[0].inner_box is not None
+    assert groups[1].inner_box is not None
+    assert groups[0].inner_box[2] < 430
+    assert groups[1].inner_box[0] > 440
+
+
+def test_unboxed_text_and_gradient_art_never_get_destructive_fill() -> None:
+    """Unboxed text over smooth gradients or illustration art omits innerBox and fillHex."""
+    from app.pipeline.association import group_detections
+    from app.pipeline.cleaner import compute_bubble_cleaning
+    from app.pipeline.slicer import TileDetection
+
+    w, h = 800, 600
+    yg = np.linspace(0.0, 1.0, h, dtype=np.float32)[:, None]
+    xg = np.linspace(0.0, 1.0, w, dtype=np.float32)[None, :]
+    arr = np.stack(
+        [
+            np.broadcast_to(np.clip(50 + 160 * yg, 0, 255).astype(np.uint8), (h, w)),
+            np.broadcast_to(np.clip(60 + 90 * xg, 0, 255).astype(np.uint8), (h, w)),
+            np.broadcast_to(np.clip(140 + 50 * (1 - yg), 0, 255).astype(np.uint8), (h, w)),
+        ],
+        axis=-1,
+    )
+    img = Image.fromarray(arr, mode="RGB")
+    draw = ImageDraw.Draw(img)
+    font = _load_cjk_or_default_font(36)
+    draw.text((100, 120), "DAWN BREAKS", font=font, fill=(252, 252, 250))
+
+    rgb = np.asarray(img)
+    dets = [TileDetection(box=(95, 115, 360, 170), poly=None, score=0.88, tile_idx=0)]
+    groups = group_detections(rgb, dets, "ltr")
+    assert len(groups) == 1
+    grp = groups[0]
+    assert grp.enclosed is False
+    assert grp.inner_box is None
+    assert grp.fill_hex is None
+
+    clean = compute_bubble_cleaning(grp, cleaning="solid")
+    assert clean.inner_box is None
+    assert clean.fill_hex is None
+
+
+def test_textness_filter_suppresses_illustration_shapes_and_preserves_text() -> None:
+    """Geometric/textness filter rejects moon/mountain artwork shapes while keeping text."""
+    from app.pipeline.detector import filter_text_candidates
+    from app.pipeline.slicer import TileDetection
+
+    w, h = 900, 900
+    yg = np.linspace(0.0, 1.0, h, dtype=np.float32)[:, None]
+    arr = np.stack(
+        [
+            np.broadcast_to(np.clip(40 + 160 * yg, 0, 255).astype(np.uint8), (h, w)),
+            np.broadcast_to(np.clip(55 + 80 * yg, 0, 255).astype(np.uint8), (h, w)),
+            np.broadcast_to(np.clip(125 + 45 * (1 - yg), 0, 255).astype(np.uint8), (h, w)),
+        ],
+        axis=-1,
+    )
+    img = Image.fromarray(arr, mode="RGB")
+    draw = ImageDraw.Draw(img)
+    # Moon & mountain shapes (non-text illustration contours)
+    draw.ellipse((580, 100, 760, 280), fill=(250, 232, 175), outline=(255, 245, 205), width=3)
+    draw.polygon([(40, 900), (260, 480), (480, 900)], fill=(35, 40, 70))
+    # Actual text over gradient
+    font = _load_cjk_or_default_font(38)
+    draw.text((90, 120), "RUMBLE BOOM!", font=font, fill=(255, 240, 120))
+
+    rgb = np.asarray(img)
+    candidates = [
+        TileDetection(box=(85, 115, 380, 175), poly=None, score=0.75, tile_idx=0),
+        TileDetection(box=(575, 95, 765, 285), poly=None, score=0.80, tile_idx=0),
+        TileDetection(box=(45, 470, 470, 895), poly=None, score=0.82, tile_idx=0),
+    ]
+    kept = filter_text_candidates(rgb, candidates)
+    assert len(kept) == 1
+    assert kept[0].box == (85, 115, 380, 175)
+
+
+def test_distinguishes_panels_from_bubbles_and_excludes_borders_and_tails() -> None:
+    """Large blank panels are not misclassified as bubbles; innerBox excludes borders/tails."""
+    from app.pipeline.association import group_detections
+    from app.pipeline.segmenter import detect_panels
+    from app.pipeline.slicer import TileDetection
+
+    w, h = 1000, 1200
+    img = Image.new("RGB", (w, h), (242, 242, 242))
+    draw = ImageDraw.Draw(img)
+
+    # Panel 1 (top): white rectangular panel with unboxed floating text inside
+    draw.rectangle((40, 40, 960, 560), fill=(255, 255, 255), outline=(15, 15, 15), width=5)
+    font = _load_cjk_or_default_font(34)
+    draw.text((380, 260), "UNBOXED LINE", font=font, fill=(15, 15, 15))
+
+    # Panel 2 (bottom): panel containing an enclosed speech bubble with a long downward tail
+    draw.rectangle((40, 610, 960, 1160), fill=(235, 237, 242), outline=(15, 15, 15), width=5)
+    bubble_box = (260, 680, 740, 960)
+    tail_pts = [(460, 945), (500, 1110), (545, 945)]
+    draw.polygon(tail_pts, fill=(255, 255, 255), outline=(15, 15, 15), width=5)
+    draw.ellipse(bubble_box, fill=(255, 255, 255), outline=(15, 15, 15), width=5)
+    draw.ellipse((267, 687, 733, 953), fill=(255, 255, 255))
+    draw.text((385, 795), "SPEECH TEXT", font=font, fill=(15, 15, 15))
+
+    rgb = np.asarray(img)
+    panels = detect_panels(rgb)
+    assert len(panels) == 2
+
+    dets = [
+        TileDetection(box=(375, 255, 645, 310), poly=None, score=0.91, tile_idx=0),
+        TileDetection(box=(380, 790, 635, 845), poly=None, score=0.93, tile_idx=0),
+    ]
+    groups = group_detections(rgb, dets, "ltr", panels=panels)
+    assert len(groups) == 2
+
+    # Panel 1 unboxed line must NOT treat the whole white rectangular panel as a speech bubble
+    unboxed_grp = groups[0]
+    assert unboxed_grp.enclosed is False
+    assert unboxed_grp.inner_box is None
+    assert unboxed_grp.panel_id is not None
+
+    # Panel 2 speech bubble must be enclosed with inner_box clear of border and tail
+    speech_grp = groups[1]
+    assert speech_grp.enclosed is True
+    assert speech_grp.inner_box is not None
+    assert speech_grp.panel_id is not None
+    assert speech_grp.panel_id != unboxed_grp.panel_id
+    ix1, iy1, ix2, iy2 = speech_grp.inner_box
+    assert ix1 >= bubble_box[0] + 6
+    assert iy1 >= bubble_box[1] + 6
+    assert ix2 <= bubble_box[2] - 6
+    assert iy2 <= bubble_box[3] - 6  # strictly excludes the tail protruding down to y=1110
+
+
+def test_normalized_upright_coordinates_strict_bounds() -> None:
+    """Normalized boxes satisfy 0<=x,y, width>0, height>0, x+width<=1, y+height<=1."""
+    from app.pipeline.association import normalize_pixel_box
+    from app.schemas import Box
+
+    for img_w, img_h in [(301, 700), (900, 1200), (1, 1), (1000, 1400)]:
+        cases = [
+            (0, 0, img_w, img_h),
+            (img_w - 1, img_h - 1, img_w, img_h),
+            (0, 0, 1, 1),
+            (max(0, img_w // 3), max(0, img_h // 7), img_w, img_h),
+        ]
+        for px_box in cases:
+            norm = normalize_pixel_box(px_box, img_w, img_h)
+            validated = Box.model_validate(norm)
+            assert 0.0 <= validated.x <= 1.0
+            assert 0.0 <= validated.y <= 1.0
+            assert validated.width > 0.0
+            assert validated.height > 0.0
+            assert validated.x + validated.width <= 1.0
+            assert validated.y + validated.height <= 1.0
+
+
+@pytest.mark.skipif(
+    not _weights_present() or not MANIFEST_PATH.is_file(),
+    reason="Prepared ONNX weights or Phase 0 fixture manifest not present on disk.",
+)
+def test_real_detector_precision_and_seam_grouping_on_phase0_fixtures() -> None:
+    """Real detector + textness filter keeps precision>=0.85 on ART_SCENE and full recall."""
+    import json
+
+    from app.pipeline.association import group_detections
+    from app.pipeline.detector import RapidOcrDetector, detect_text_regions
+    from app.pipeline.segmenter import detect_panels
+
+    manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+    detector = RapidOcrDetector(WEIGHTS_DIR / "det" / "ch_PP-OCRv5_det_mobile.onnx", use_cuda=False)
+
+    def _iou(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> float:
+        ix1, iy1 = max(a[0], b[0]), max(a[1], b[1])
+        ix2, iy2 = min(a[2], b[2]), min(a[3], b[3])
+        if ix2 <= ix1 or iy2 <= iy1:
+            return 0.0
+        inter = float((ix2 - ix1) * (iy2 - iy1))
+        aa = float(max(1, (a[2] - a[0]) * (a[3] - a[1])))
+        ab = float(max(1, (b[2] - b[0]) * (b[3] - b[1])))
+        return inter / (aa + ab - inter)
+
+    for sample in manifest["samples"]:
+        sid = sample["sample_id"]
+        if sid in {"SEAM_POSITIVE", "SEAM_NEGATIVE"}:
+            continue
+        asset = sample["images"][0]
+        img_path = MANIFEST_PATH.parent / asset["path"]
+        with Image.open(img_path) as im:
+            rgb = np.asarray(im.convert("RGB"))
+        dets = detect_text_regions(rgb, detector.detect)
+        panels = detect_panels(rgb)
+        groups = group_detections(rgb, dets, sample["reading_direction"], panels=panels)
+
+        gt_regions = asset["regions"]
+        assert len(groups) == len(gt_regions), f"Group count mismatch on {sid}: {len(groups)}"
+
+        if sid == "ART_SCENE":
+            assert all(
+                not g.enclosed and g.inner_box is None and g.fill_hex is None for g in groups
+            )
+        if sid == "ART_BLANK":
+            assert groups == []
+        if sid == "KO_STRIP":
+            assert all(g.enclosed and g.inner_box is not None for g in groups)
+
+        # Verify IoU >= 0.5 one-to-one recall and precision >= 0.85
+        pred_boxes = [g.text_box for g in groups]
+        gt_boxes = [
+            (
+                int(round(r["text_box"]["x"] * asset["width"])),
+                int(round(r["text_box"]["y"] * asset["height"])),
+                int(round((r["text_box"]["x"] + r["text_box"]["width"]) * asset["width"])),
+                int(round((r["text_box"]["y"] + r["text_box"]["height"]) * asset["height"])),
+            )
+            for r in gt_regions
+        ]
+        if gt_boxes:
+            matched_gt: set[int] = set()
+            for pb in pred_boxes:
+                best_gi = max(range(len(gt_boxes)), key=lambda gi: _iou(pb, gt_boxes[gi]))
+                if _iou(pb, gt_boxes[best_gi]) >= 0.5:
+                    matched_gt.add(best_gi)
+            recall = len(matched_gt) / len(gt_boxes)
+            precision = len(matched_gt) / len(pred_boxes)
+            assert recall >= 0.98, f"Recall regression on {sid}: {recall}"
+            assert precision >= 0.85, f"Precision regression on {sid}: {precision}"

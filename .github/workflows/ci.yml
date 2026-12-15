@@ -43,3 +43,26 @@ jobs:
 
       - name: Verify ESM package exports
         run: node --input-type=module -e "import * as root from './packages/shared/dist/index.js'; import * as contracts from './packages/shared/dist/contracts/index.js'; import * as ai from './packages/shared/dist/ai/index.js'; import * as cache from './packages/shared/dist/cache/index.js'; if (!root.parseOcrPage || !contracts.normalizeBox || !ai.translatePage || !cache.IndexedDbCacheStore) throw new Error('Missing expected exports');"
+
+  ai-worker:
+    name: AI worker checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup uv and Python 3.11
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.11"
+          enable-cache: true
+          cache-dependency-glob: "services/ai-worker/uv.lock"
+
+      - name: Sync ai-worker dependencies from lockfile
+        run: uv sync --project services/ai-worker --locked
+
+      - name: Lint ai-worker with Ruff
+        run: uv run --project services/ai-worker ruff check services/ai-worker
+
+      - name: Run ai-worker unit and contract tests
+        run: uv run --project services/ai-worker pytest services/ai-worker/tests -v

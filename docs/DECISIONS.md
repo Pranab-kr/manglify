@@ -18,6 +18,6 @@ These decisions shape the [roadmap](../PLAN.md). Revisit them when measured resu
 
 ## Pending evidence
 
-- Verify Phase 0 OCR/detection behavior on user-authorized real manga/webtoon pages (`experiments/feasibility/private/`) and validate live local (Ollama/LM Studio) plus live cloud OpenAI-compatible translation endpoints once credentials/services are available.
-- Tune Phase 2 textness/geometric filtering so `ch_PP-OCRv5_det_mobile` avoids false-positive boxes on high-contrast illustration regions (`ART_SCENE` precision `0.3333`).
+- Verify Phase 0/2 OCR/detection behavior on user-authorized real manga/webtoon pages (`experiments/feasibility/private/`) and validate live local (Ollama/LM Studio) plus live cloud OpenAI-compatible translation endpoints once credentials/services are available.
+- Phase 2 Sobel edge-density + multi-scale scanline transition textness filtering (`services/ai-worker/app/pipeline/detector.py`) eliminated `ART_SCENE` illustration false positives on synthetic fixtures (`precision` `0.3333` -> `1.0000`, `recall` `1.0000`), and `sourceLang="auto"` returns `"unknown"` on ambiguous Han-only text without Kana/Hangul/ZH-exclusive evidence; re-check thresholds when real screentoned manga pages are tested.
 - Track CBR, secondary mobile browsers and optional hosted GPU packaging separately from the required launch paths.

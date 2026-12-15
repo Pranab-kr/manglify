@@ -13,6 +13,8 @@ docs/results/*.local.md
 
 # Downloaded model weights and binaries
 experiments/feasibility/weights/
+services/ai-worker/weights/
+*.part
 *.onnx
 *.onnx.data
 *.safetensors
