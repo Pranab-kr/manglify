@@ -50,6 +50,12 @@ jobs:
       - name: Run demo browser E2E tests
         run: pnpm --filter @manglify/demo test:e2e
 
+      - name: Lint Firefox extension manifest and bundle
+        run: pnpm --filter @manglify/extension lint:firefox
+
+      - name: Run extension unpacked Chrome MV3 E2E tests
+        run: pnpm --filter @manglify/extension test:e2e
+
   ai-worker:
     name: AI worker checks
     runs-on: ubuntu-latest

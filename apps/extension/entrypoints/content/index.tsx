@@ -1,0 +1,607 @@
+import "../../src/overlay.css";
+import type { Box, Cleaning, ReadingDirection, SourceLanguage } from "@manglify/shared/contracts";
+import type { PageJobProgress, PageRegionResult } from "@manglify/shared/pipeline";
+import { createRoot, type Root } from "react-dom/client";
+import { browser } from "wxt/browser";
+import { defineContentScript } from "wxt/utils/define-content-script";
+import { sendExtensionMessage } from "../../src/browser-adapter.js";
+import {
+  bytesToBase64,
+  captureElementPixels,
+  mapVisibleCaptureBoxToSource,
+} from "../../src/capture.js";
+import {
+  mountOverlayShadowDom,
+  type OverlayControllerProps,
+  type OverlayErrorNotice,
+  type OverlayPageEntry,
+  type VisibleCapturePreviewData,
+} from "../../src/overlay.js";
+import type {
+  ActiveTabSession,
+  ExtensionResponse,
+  RegisteredImageDescriptor,
+  SanitizedJobMetadata,
+  TranslationScope,
+} from "../../src/protocol.js";
+import { computeElementContentRect, ReaderScanner } from "../../src/scanner.js";
+
+interface ContentRuntimeGlobal {
+  __manglifyContentActive?: {
+    destroy: () => void;
+    applyActivation: (payload: {
+      session: ActiveTabSession;
+      scope?: TranslationScope | undefined;
+      openInspect?: boolean | undefined;
+      autoTranslate?: boolean | undefined;
+    }) => void;
+  };
+}
+
+export default defineContentScript({
+  registration: "runtime",
+  matches: [],
+  cssInjectionMode: "manual",
+  async main() {
+    const winGlobal = window as unknown as ContentRuntimeGlobal;
+    if (winGlobal.__manglifyContentActive) {
+      return;
+    }
+
+    const origin = window.location.origin;
+    const bootstrapRes = await sendExtensionMessage({
+      type: "content:bootstrap",
+      origin,
+    });
+    if (!bootstrapRes.ok || bootstrapRes.kind !== "tabState") {
+      return;
+    }
+
+    let currentSession: ActiveTabSession = bootstrapRes.session;
+    const initialIntent = currentSession.pendingIntent;
+    let lastAutoTranslatedGen = initialIntent?.autoTranslate ? currentSession.generation : -1;
+    let sourceLang: SourceLanguage = bootstrapRes.sitePreference.sourceLang;
+    let readingDirection: ReadingDirection = bootstrapRes.sitePreference.readingDirection;
+    let cleaning: Cleaning = bootstrapRes.sitePreference.cleaning;
+    let showSfx = bootstrapRes.sitePreference.showSfx;
+    let fabPosition = bootstrapRes.sitePreference.fabPosition;
+    let scope: TranslationScope = initialIntent?.scope ?? "page";
+    let compareOriginal = false;
+    let inspectMode = initialIntent?.openInspect ?? false;
+    let drawerOpen = true;
+    let manualSelection: Box = { x: 0.12, y: 0.12, width: 0.5, height: 0.35 };
+    let progress: PageJobProgress | null = null;
+    let errorNotice: OverlayErrorNotice | null = null;
+    let visibleCapturePreview: VisibleCapturePreviewData | null = null;
+    let interruptedJobs: SanitizedJobMetadata[] = bootstrapRes.interruptedJobs;
+    let latestDescriptors: RegisteredImageDescriptor[] = [];
+    const resultsBySourceId = new Map<
+      string,
+      { generation: number; regions: PageRegionResult[] }
+    >();
+    const editRevisions = new Map<string, number>();
+
+    const stylesheetUrl = `${browser.runtime.getURL("/").replace(/\/+$/, "")}/content-scripts/content.css`;
+    const mounted = mountOverlayShadowDom({ stylesheetUrl });
+    const reactRoot: Root = createRoot(mounted.mountNode);
+
+    let scanner!: ReaderScanner;
+
+    function buildPages(): OverlayPageEntry[] {
+      const entries: OverlayPageEntry[] = [];
+      for (const desc of latestDescriptors) {
+        const el = scanner.getElementById(desc.id);
+        if (!el) continue;
+        const stored = resultsBySourceId.get(desc.id);
+        entries.push({
+          sourceId: desc.id,
+          generation: currentSession.generation,
+          element: el,
+          sourceSize: {
+            width: Math.max(1, desc.naturalWidth || desc.width),
+            height: Math.max(1, desc.naturalHeight || desc.height),
+          },
+          regions: stored && stored.generation === currentSession.generation ? stored.regions : [],
+        });
+      }
+      return entries;
+    }
+
+    async function runTranslate(): Promise<void> {
+      errorNotice = null;
+      const targets = scope === "chapter" ? latestDescriptors : latestDescriptors.slice(0, 1);
+
+      if (targets.length === 0) {
+        errorNotice = {
+          code: "no_reader_images",
+          message:
+            "No reader images found automatically. Use Select Region + Preview Visible Crop to translate a visible area.",
+        };
+        render();
+        return;
+      }
+
+      for (const target of targets) {
+        const el = scanner.getElementById(target.id);
+        if (!el) continue;
+
+        progress = {
+          sourceId: target.id,
+          generation: currentSession.generation,
+          stage: "recognizing",
+          totalRegions: 0,
+          completedRegions: 0,
+          failedRegions: 0,
+        };
+        render();
+
+        const captureRes = await captureElementPixels(el, {
+          pageOrigin: origin,
+          cropBounds: scope === "region" ? manualSelection : undefined,
+        });
+
+        if (captureRes.status === "restricted_tainted" || captureRes.status === "unsupported") {
+          errorNotice = { code: captureRes.status, message: captureRes.message };
+          progress = {
+            sourceId: target.id,
+            generation: currentSession.generation,
+            stage: "failed",
+            totalRegions: 0,
+            completedRegions: 0,
+            failedRegions: 0,
+            message: captureRes.message,
+          };
+          render();
+          continue;
+        }
+
+        const res = await sendExtensionMessage({
+          type: "content:startTranslation",
+          generation: currentSession.generation,
+          scope,
+          imageId: target.id,
+          ...(captureRes.status === "captured"
+            ? {
+                localPixels: {
+                  base64: bytesToBase64(captureRes.bytes),
+                  mimeType: captureRes.mimeType,
+                  width: captureRes.sourceWidth,
+                  height: captureRes.sourceHeight,
+                },
+                cropBoundsInSource: scope === "region" ? captureRes.boundsInSource : undefined,
+              }
+            : {
+                cropBoundsInSource: scope === "region" ? manualSelection : undefined,
+              }),
+          sourceLang,
+          readingDirection,
+          cleaning,
+        });
+
+        handleJobResponse(
+          res,
+          target.id,
+          captureRes.status === "needs_background_cdn" ? captureRes.origin : undefined,
+        );
+      }
+    }
+
+    function handleJobResponse(
+      res: ExtensionResponse,
+      sourceId: string,
+      cdnOriginHint?: string,
+    ): void {
+      if (!res.ok) {
+        errorNotice = {
+          code: res.code,
+          message: res.message,
+          blockedCdnOrigin: res.code === "cdn_permission_denied" ? cdnOriginHint : undefined,
+        };
+        progress = {
+          sourceId,
+          generation: currentSession.generation,
+          stage: "failed",
+          totalRegions: 0,
+          completedRegions: 0,
+          failedRegions: 0,
+          message: res.message,
+        };
+        render();
+        return;
+      }
+
+      if (res.kind !== "jobResult") return;
+      const job = res.result;
+      if (job.stale || job.generation !== currentSession.generation) {
+        return;
+      }
+
+      // Preserve any manual English edits applied locally while job was in flight
+      const existing = resultsBySourceId.get(job.sourceId)?.regions ?? [];
+      const existingById = new Map(existing.map((r) => [r.id, r]));
+      const mergedRegions = job.regions.map((region) => {
+        const localRev = editRevisions.get(region.id);
+        const existingRegion = existingById.get(region.id);
+        if (
+          localRev !== undefined &&
+          (region.manualEditRevision === undefined || localRev > region.manualEditRevision) &&
+          existingRegion?.translatedText !== undefined
+        ) {
+          return {
+            ...region,
+            translatedText: existingRegion.translatedText,
+            manualEditRevision: localRev,
+            status: "translated" as const,
+          };
+        }
+        return region;
+      });
+
+      resultsBySourceId.set(job.sourceId, {
+        generation: job.generation,
+        regions: mergedRegions,
+      });
+      progress = job.progress;
+      if (job.error) {
+        errorNotice = { code: job.error.code, message: job.error.message };
+      } else {
+        errorNotice = null;
+      }
+      render();
+    }
+
+    function render(): void {
+      const overlayProps: OverlayControllerProps = {
+        origin,
+        sourceLang,
+        readingDirection,
+        cleaning,
+        scope,
+        showSfx,
+        compareOriginal,
+        inspectMode,
+        drawerOpen,
+        fabPosition,
+        progress,
+        pages: buildPages(),
+        manualSelection,
+        interruptedJobs,
+        visibleCapturePreview,
+        errorNotice,
+        estimatedChapterPages: latestDescriptors.length,
+        onTranslate: () => {
+          void runTranslate();
+        },
+        onCancel: () => {
+          void sendExtensionMessage({
+            type: "content:cancelJob",
+            generation: currentSession.generation,
+          }).then(() => {
+            progress = {
+              sourceId: latestDescriptors[0]?.id ?? "page",
+              generation: currentSession.generation,
+              stage: "cancelled",
+              totalRegions: progress?.totalRegions ?? 0,
+              completedRegions: progress?.completedRegions ?? 0,
+              failedRegions: progress?.failedRegions ?? 0,
+            };
+            render();
+          });
+        },
+        onRetryRegion: (sourceId, regionId) => {
+          void sendExtensionMessage({
+            type: "content:retryRegion",
+            generation: currentSession.generation,
+            sourceId,
+            regionId,
+            bypassTranslationCache: true,
+          }).then((res) => handleJobResponse(res, sourceId));
+        },
+        onApplyEnglishEdit: (sourceId, regionId, text) => {
+          const nextRev = (editRevisions.get(regionId) ?? 0) + 1;
+          editRevisions.set(regionId, nextRev);
+          const currentEntry = resultsBySourceId.get(sourceId);
+          if (currentEntry) {
+            currentEntry.regions = currentEntry.regions.map((r) =>
+              r.id === regionId
+                ? {
+                    ...r,
+                    translatedText: text,
+                    manualEditRevision: nextRev,
+                    status: "translated",
+                  }
+                : r,
+            );
+            render();
+          }
+          void sendExtensionMessage({
+            type: "content:applyEdit",
+            generation: currentSession.generation,
+            sourceId,
+            regionId,
+            edit: {
+              regionId,
+              revision: nextRev,
+              correctedTranslation: text,
+            },
+            sourceDigest: sourceId,
+          });
+        },
+        onApplyOcrEdit: (sourceId, regionId, text) => {
+          const nextRev = (editRevisions.get(regionId) ?? 0) + 1;
+          editRevisions.set(regionId, nextRev);
+          void sendExtensionMessage({
+            type: "content:retryRegion",
+            generation: currentSession.generation,
+            sourceId,
+            regionId,
+            correctedSourceText: text,
+            bypassTranslationCache: false,
+          }).then((res) => handleJobResponse(res, sourceId));
+        },
+        onChangeProps: (patch) => {
+          if (patch.sourceLang !== undefined) sourceLang = patch.sourceLang;
+          if (patch.readingDirection !== undefined) readingDirection = patch.readingDirection;
+          if (patch.cleaning !== undefined) cleaning = patch.cleaning;
+          if (patch.scope !== undefined) scope = patch.scope;
+          if (patch.showSfx !== undefined) showSfx = patch.showSfx;
+          if (patch.compareOriginal !== undefined) compareOriginal = patch.compareOriginal;
+          if (patch.inspectMode !== undefined) inspectMode = patch.inspectMode;
+          if (patch.drawerOpen !== undefined) drawerOpen = patch.drawerOpen;
+          if (patch.manualSelection !== undefined) manualSelection = patch.manualSelection;
+          render();
+          void sendExtensionMessage({
+            type: "content:saveSitePref",
+            generation: currentSession.generation,
+            origin,
+            patch: { sourceLang, readingDirection, cleaning, showSfx },
+          });
+        },
+        onSaveFabPosition: (pos) => {
+          fabPosition = pos;
+          render();
+          void sendExtensionMessage({
+            type: "content:saveSitePref",
+            generation: currentSession.generation,
+            origin,
+            patch: { fabPosition: pos },
+          });
+        },
+        onRequestVisibleCapture: (rect) => {
+          void sendExtensionMessage({
+            type: "content:requestVisibleCapturePreview",
+            generation: currentSession.generation,
+            selectionViewportRect: rect,
+            viewportSize: { width: window.innerWidth, height: window.innerHeight },
+            devicePixelRatio: window.devicePixelRatio || 1,
+          }).then((res) => {
+            if (!res.ok) {
+              errorNotice = { code: res.code, message: res.message };
+              render();
+              return;
+            }
+            if (res.kind === "visibleCapturePreview") {
+              visibleCapturePreview = {
+                captureId: res.captureId,
+                previewBase64: res.previewBase64,
+                width: res.width,
+                height: res.height,
+                selectionViewportRect: res.selectionViewportRect,
+              };
+              render();
+            }
+          });
+        },
+        onConfirmVisibleCapture: (captureId) => {
+          const previewSnapshot = visibleCapturePreview;
+          visibleCapturePreview = null;
+          render();
+          void sendExtensionMessage({
+            type: "content:confirmVisibleCapture",
+            generation: currentSession.generation,
+            captureId,
+            sourceLang,
+            readingDirection,
+          }).then((res) => {
+            if (res.ok && res.kind === "jobResult" && latestDescriptors.length > 0) {
+              const previewRect = previewSnapshot?.selectionViewportRect;
+              let bestDesc = latestDescriptors[0];
+              let bestTargetRect: { x: number; y: number; width: number; height: number } | null =
+                null;
+              let bestOverlap = -1;
+
+              for (const desc of latestDescriptors) {
+                const el = scanner.getElementById(desc.id);
+                if (!el) continue;
+                const domRect = el.getBoundingClientRect();
+                const contentRect = computeElementContentRect(el);
+                const viewportContentRect = {
+                  x: domRect.left + contentRect.x,
+                  y: domRect.top + contentRect.y,
+                  width: contentRect.width,
+                  height: contentRect.height,
+                };
+                if (!previewRect) {
+                  bestDesc = desc;
+                  bestTargetRect = viewportContentRect;
+                  break;
+                }
+                const ix0 = Math.max(previewRect.x, viewportContentRect.x);
+                const iy0 = Math.max(previewRect.y, viewportContentRect.y);
+                const ix1 = Math.min(
+                  previewRect.x + previewRect.width,
+                  viewportContentRect.x + viewportContentRect.width,
+                );
+                const iy1 = Math.min(
+                  previewRect.y + previewRect.height,
+                  viewportContentRect.y + viewportContentRect.height,
+                );
+                const overlap = Math.max(0, ix1 - ix0) * Math.max(0, iy1 - iy0);
+                if (overlap > bestOverlap) {
+                  bestOverlap = overlap;
+                  bestDesc = desc;
+                  bestTargetRect = viewportContentRect;
+                }
+              }
+
+              if (bestDesc) {
+                const mappedRegions = res.result.regions.map((r) => ({
+                  ...r,
+                  sourceId: bestDesc.id,
+                  ...(previewRect && bestTargetRect
+                    ? {
+                        textBox: mapVisibleCaptureBoxToSource(
+                          r.textBox,
+                          previewRect,
+                          bestTargetRect,
+                        ),
+                        ...(r.innerBox
+                          ? {
+                              innerBox: mapVisibleCaptureBoxToSource(
+                                r.innerBox,
+                                previewRect,
+                                bestTargetRect,
+                              ),
+                            }
+                          : {}),
+                      }
+                    : {}),
+                }));
+                resultsBySourceId.set(bestDesc.id, {
+                  generation: res.result.generation,
+                  regions: mappedRegions,
+                });
+                progress = res.result.progress;
+                render();
+                return;
+              }
+            }
+            handleJobResponse(res, latestDescriptors[0]?.id ?? "visible");
+          });
+        },
+        onCancelVisibleCapture: () => {
+          visibleCapturePreview = null;
+          render();
+        },
+        onRetryInterruptedJob: () => {
+          interruptedJobs = [];
+          render();
+          void runTranslate();
+        },
+        onOpenOptions: () => {
+          void sendExtensionMessage({
+            type: "content:openOptions",
+            generation: currentSession.generation,
+          });
+        },
+        onRequestCdnPermission: (cdnOrigin) => {
+          void sendExtensionMessage({
+            type: "content:openOptions",
+            generation: currentSession.generation,
+            cdnOrigin,
+          });
+        },
+      };
+
+      reactRoot.render(mounted.renderElement(overlayProps));
+    }
+
+    scanner = new ReaderScanner(document, {
+      onScan: (images) => {
+        latestDescriptors = images;
+        void sendExtensionMessage({
+          type: "content:registerImages",
+          generation: currentSession.generation,
+          origin,
+          images,
+        });
+        render();
+      },
+      onNodeRecycled: (previousId) => {
+        resultsBySourceId.delete(previousId);
+        render();
+      },
+      onSpaNavigation: () => {
+        resultsBySourceId.clear();
+        progress = null;
+        visibleCapturePreview = null;
+        void sendExtensionMessage({
+          type: "content:bumpGeneration",
+          generation: currentSession.generation,
+          reason: "spa",
+          origin: window.location.origin,
+        })
+          .then(() =>
+            sendExtensionMessage({
+              type: "content:bootstrap",
+              origin: window.location.origin,
+            }),
+          )
+          .then((res) => {
+            if (res.ok && res.kind === "tabState") {
+              currentSession = res.session;
+            }
+            render();
+          });
+      },
+    });
+
+    scanner.observe();
+    scanner.scanNow();
+    if (initialIntent?.autoTranslate) {
+      void runTranslate();
+    }
+
+    const messageListener = (rawMsg: unknown): void => {
+      if (!rawMsg || typeof rawMsg !== "object") return;
+      const msg = rawMsg as {
+        type?: string;
+        session?: ActiveTabSession;
+        scope?: TranslationScope;
+        openInspect?: boolean;
+        autoTranslate?: boolean;
+      };
+      if (msg.type === "bg:sessionActivated" && msg.session) {
+        winGlobal.__manglifyContentActive?.applyActivation({
+          session: msg.session,
+          scope: msg.scope,
+          openInspect: msg.openInspect,
+          autoTranslate: msg.autoTranslate,
+        });
+      }
+    };
+    browser.runtime.onMessage.addListener(messageListener);
+
+    const onPageHide = (): void => {
+      destroyAll();
+    };
+    window.addEventListener("pagehide", onPageHide);
+
+    function destroyAll(): void {
+      window.removeEventListener("pagehide", onPageHide);
+      browser.runtime.onMessage.removeListener(messageListener);
+      scanner.destroy();
+      reactRoot.unmount();
+      mounted.destroy();
+      delete winGlobal.__manglifyContentActive;
+    }
+
+    winGlobal.__manglifyContentActive = {
+      destroy: destroyAll,
+      applyActivation: (payload) => {
+        const sameGenAlreadyRan =
+          payload.session.generation === lastAutoTranslatedGen && payload.autoTranslate;
+        currentSession = payload.session;
+        if (payload.scope) scope = payload.scope;
+        if (payload.openInspect !== undefined) inspectMode = payload.openInspect;
+        drawerOpen = true;
+        scanner.scanNow();
+        render();
+        if (payload.autoTranslate && !sameGenAlreadyRan) {
+          lastAutoTranslatedGen = payload.session.generation;
+          void runTranslate();
+        }
+      },
+    };
+  },
+});

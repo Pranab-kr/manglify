@@ -11,6 +11,8 @@
       "!**/node_modules",
       "!**/dist",
       "!**/.turbo",
+      "!**/.wxt",
+      "!**/.output",
       "!**/experiments",
       "!**/.venv",
       "!**/coverage",

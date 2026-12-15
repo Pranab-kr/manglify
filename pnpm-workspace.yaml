@@ -5,3 +5,4 @@ allowBuilds:
   esbuild: true
 minimumReleaseAgeExclude:
   - vite@8.4.4
+  - "@types/react@19.3.4"

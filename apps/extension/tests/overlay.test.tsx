@@ -1,0 +1,330 @@
+import { act } from "react";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+import type { PageRegionResult } from "@manglify/shared/pipeline";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  mountOverlayShadowDom,
+  type OverlayControllerProps,
+  PAGE_TURN_MARGIN_PX,
+} from "../src/overlay.js";
+
+function makeRegions(): PageRegionResult[] {
+  return [
+    {
+      id: "img-1::b1",
+      workerRegionId: "b1",
+      sourceId: "img-1",
+      generation: 1,
+      orderIndex: 0,
+      kind: "speech",
+      vertical: true,
+      textBox: { x: 0.6, y: 0.1, width: 0.25, height: 0.2 },
+      innerBox: { x: 0.58, y: 0.08, width: 0.3, height: 0.24 },
+      fillHex: "#FFFFFF",
+      sourceText: "最初の一行",
+      effectiveSourceText: "最初の一行",
+      confidence: 0.94,
+      translatedText: "First bubble",
+      status: "translated",
+      providerId: "ollama",
+      model: "qwen2.5:7b",
+    },
+    {
+      id: "img-1::b2",
+      workerRegionId: "b2",
+      sourceId: "img-1",
+      generation: 1,
+      orderIndex: 1,
+      kind: "sfx",
+      vertical: false,
+      textBox: { x: 0.1, y: 0.5, width: 0.3, height: 0.15 },
+      sourceText: "ドン！",
+      effectiveSourceText: "ドン！",
+      confidence: null,
+      translatedText: "BOOM!",
+      status: "translated",
+      providerId: "ollama",
+      model: "qwen2.5:7b",
+    },
+  ];
+}
+
+describe("Shadow DOM overlay, pointer passthrough, compare, edit precedence, and accessibility", () => {
+  let hostEl: HTMLElement | null = null;
+  let root: Root | null = null;
+
+  beforeEach(() => {
+    document.body.innerHTML = `<main><img id="target-img" src="https://manga.example/p1.png" width="800" height="1200" /></main>`;
+    const img = document.getElementById("target-img") as HTMLImageElement;
+    Object.defineProperty(img, "naturalWidth", { value: 800, configurable: true });
+    Object.defineProperty(img, "naturalHeight", { value: 1200, configurable: true });
+    img.getBoundingClientRect = () => new DOMRect(40, 20, 800, 1200);
+  });
+
+  afterEach(() => {
+    if (root) {
+      act(() => {
+        root?.unmount();
+      });
+    }
+    hostEl?.remove();
+    hostEl = null;
+    root = null;
+  });
+
+  it("mounts inside isolated Shadow DOM with pointer-events passthrough outside inspect mode and keeps FAB clear of page-turn zones", async () => {
+    const img = document.getElementById("target-img") as HTMLImageElement;
+    const onTranslate = vi.fn();
+    const props: OverlayControllerProps = {
+      origin: "https://manga.example",
+      sourceLang: "auto",
+      readingDirection: "rtl",
+      scope: "page",
+      showSfx: true,
+      compareOriginal: false,
+      inspectMode: false,
+      drawerOpen: false,
+      fabPosition: { x: 10, y: 200 },
+      progress: {
+        sourceId: "img-1",
+        generation: 1,
+        stage: "completed",
+        totalRegions: 2,
+        completedRegions: 2,
+        failedRegions: 0,
+      },
+      pages: [
+        {
+          sourceId: "img-1",
+          generation: 1,
+          element: img,
+          sourceSize: { width: 800, height: 1200 },
+          regions: makeRegions(),
+        },
+      ],
+      onTranslate,
+      onCancel: vi.fn(),
+      onRetryRegion: vi.fn(),
+      onApplyEnglishEdit: vi.fn(),
+      onApplyOcrEdit: vi.fn(),
+      onChangeProps: vi.fn(),
+      onSaveFabPosition: vi.fn(),
+      onRequestVisibleCapture: vi.fn(),
+      onConfirmVisibleCapture: vi.fn(),
+      onRetryInterruptedJob: vi.fn(),
+    };
+
+    const mounted = mountOverlayShadowDom({
+      stylesheetUrl: "chrome-extension://test/content-scripts/content.css",
+    });
+    hostEl = mounted.host;
+    root = createRoot(mounted.mountNode);
+
+    await act(async () => {
+      root?.render(mounted.renderElement(props));
+    });
+
+    const shadow = hostEl.shadowRoot;
+    expect(shadow).not.toBeNull();
+    const link = shadow?.querySelector('link[rel="stylesheet"]') as HTMLLinkElement | null;
+    expect(link?.getAttribute("href")).toBe("chrome-extension://test/content-scripts/content.css");
+
+    // Outside inspect mode, overlay layer and bubble items allow scroll/pinch passthrough
+    const overlayRoot = shadow?.querySelector(
+      '[data-testid="manglify-overlay-root"]',
+    ) as HTMLElement;
+    expect(overlayRoot.style.pointerEvents).toBe("none");
+    const bubble = shadow?.querySelector('[data-region-id="img-1::b1"]') as HTMLElement;
+    expect(bubble.style.pointerEvents).toBe("none");
+    expect(bubble.textContent).toContain("First bubble");
+
+    // FAB clamps outside page-turn edge zones (>= PAGE_TURN_MARGIN_PX)
+    const fab = shadow?.querySelector('[data-testid="manglify-fab"]') as HTMLElement;
+    expect(Number.parseFloat(fab.style.left)).toBeGreaterThanOrEqual(PAGE_TURN_MARGIN_PX);
+  });
+
+  it("compare toggle and hold-to-compare hide overlays with ZERO network calls; SFX toggle hides sfx items", async () => {
+    const img = document.getElementById("target-img") as HTMLImageElement;
+    const networkSpy = vi.fn();
+    globalThis.fetch = networkSpy as unknown as typeof fetch;
+
+    const mounted = mountOverlayShadowDom({
+      stylesheetUrl: "chrome-extension://test/content-scripts/content.css",
+    });
+    hostEl = mounted.host;
+    root = createRoot(mounted.mountNode);
+
+    let currentProps: OverlayControllerProps = {
+      origin: "https://manga.example",
+      sourceLang: "ja",
+      readingDirection: "rtl",
+      scope: "page",
+      showSfx: true,
+      compareOriginal: false,
+      inspectMode: false,
+      drawerOpen: true,
+      fabPosition: { x: 100, y: 200 },
+      progress: {
+        sourceId: "img-1",
+        generation: 1,
+        stage: "completed",
+        totalRegions: 2,
+        completedRegions: 2,
+        failedRegions: 0,
+      },
+      pages: [
+        {
+          sourceId: "img-1",
+          generation: 1,
+          element: img,
+          sourceSize: { width: 800, height: 1200 },
+          regions: makeRegions(),
+        },
+      ],
+      onTranslate: networkSpy,
+      onCancel: vi.fn(),
+      onRetryRegion: networkSpy,
+      onApplyEnglishEdit: vi.fn(),
+      onApplyOcrEdit: networkSpy,
+      onChangeProps: (patch) => {
+        currentProps = { ...currentProps, ...patch };
+      },
+      onSaveFabPosition: vi.fn(),
+      onRequestVisibleCapture: vi.fn(),
+      onConfirmVisibleCapture: vi.fn(),
+      onRetryInterruptedJob: vi.fn(),
+    };
+
+    await act(async () => {
+      root?.render(mounted.renderElement(currentProps));
+    });
+
+    const shadow = hostEl.shadowRoot;
+    if (!shadow) throw new Error("Expected shadowRoot");
+    expect(shadow.querySelectorAll("[data-region-id]").length).toBe(2);
+
+    // Hold-to-compare hides overlays without network requests
+    const holdBtn = shadow.querySelector('[data-testid="hold-compare-btn"]') as HTMLButtonElement;
+    await act(async () => {
+      holdBtn.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    });
+    expect(
+      (shadow.querySelector('[data-testid="pages-overlay-layer"]') as HTMLElement).getAttribute(
+        "data-comparing",
+      ),
+    ).toBe("true");
+    await act(async () => {
+      holdBtn.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+    });
+    expect(
+      (shadow.querySelector('[data-testid="pages-overlay-layer"]') as HTMLElement).getAttribute(
+        "data-comparing",
+      ),
+    ).toBe("false");
+    expect(networkSpy).not.toHaveBeenCalled();
+
+    // SFX toggle hides SFX bubble without touching network
+    await act(async () => {
+      root?.render(mounted.renderElement({ ...currentProps, showSfx: false }));
+    });
+    expect(shadow.querySelectorAll("[data-region-id]").length).toBe(1);
+    expect(networkSpy).not.toHaveBeenCalled();
+  });
+
+  it("inspect mode shows source text, confidence (or unavailable when null), provider, single-region retry, and manual edit precedence", async () => {
+    const img = document.getElementById("target-img") as HTMLImageElement;
+    const onApplyEnglishEdit = vi.fn();
+    const onRetryRegion = vi.fn();
+
+    const mounted = mountOverlayShadowDom({
+      stylesheetUrl: "chrome-extension://test/content-scripts/content.css",
+    });
+    hostEl = mounted.host;
+    root = createRoot(mounted.mountNode);
+
+    const regions = makeRegions();
+    await act(async () => {
+      root?.render(
+        mounted.renderElement({
+          origin: "https://manga.example",
+          sourceLang: "ja",
+          readingDirection: "rtl",
+          scope: "page",
+          showSfx: true,
+          compareOriginal: false,
+          inspectMode: true,
+          drawerOpen: true,
+          fabPosition: { x: 100, y: 200 },
+          progress: {
+            sourceId: "img-1",
+            generation: 1,
+            stage: "completed",
+            totalRegions: 2,
+            completedRegions: 2,
+            failedRegions: 0,
+          },
+          pages: [
+            {
+              sourceId: "img-1",
+              generation: 1,
+              element: img,
+              sourceSize: { width: 800, height: 1200 },
+              regions,
+            },
+          ],
+          onTranslate: vi.fn(),
+          onCancel: vi.fn(),
+          onRetryRegion,
+          onApplyEnglishEdit,
+          onApplyOcrEdit: vi.fn(),
+          onChangeProps: vi.fn(),
+          onSaveFabPosition: vi.fn(),
+          onRequestVisibleCapture: vi.fn(),
+          onConfirmVisibleCapture: vi.fn(),
+          onRetryInterruptedJob: vi.fn(),
+        }),
+      );
+    });
+
+    const shadow = hostEl.shadowRoot;
+    if (!shadow) throw new Error("Expected shadowRoot");
+    const b2 = shadow.querySelector('[data-region-id="img-1::b2"]') as HTMLElement;
+    expect(b2.style.pointerEvents).toBe("auto");
+
+    await act(async () => {
+      b2.click();
+    });
+
+    // Confidence null must render "Unavailable", never fabricated
+    const inspector = shadow.querySelector('[data-testid="region-inspector"]') as HTMLElement;
+    expect(inspector.textContent).toContain("ドン！");
+    expect(inspector.textContent).toContain("Unavailable");
+    expect(inspector.textContent).toContain("ollama");
+
+    // Apply manual English edit
+    const enInput = shadow.querySelector(
+      '[data-testid="inspect-english-input"]',
+    ) as HTMLTextAreaElement;
+    await act(async () => {
+      enInput.value = "Manual SFX Boom";
+      enInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const saveEnBtn = shadow.querySelector(
+      '[data-testid="apply-english-btn"]',
+    ) as HTMLButtonElement;
+    await act(async () => {
+      saveEnBtn.click();
+    });
+    expect(onApplyEnglishEdit).toHaveBeenCalledWith("img-1", "img-1::b2", "Manual SFX Boom");
+
+    // Retry single region
+    const retryBtn = shadow.querySelector('[data-testid="retry-region-btn"]') as HTMLButtonElement;
+    await act(async () => {
+      retryBtn.click();
+    });
+    expect(onRetryRegion).toHaveBeenCalledWith("img-1", "img-1::b2");
+  });
+});

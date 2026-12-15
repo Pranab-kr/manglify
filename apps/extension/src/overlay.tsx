@@ -1,0 +1,1194 @@
+import type {
+  Box,
+  Cleaning,
+  PixelBox,
+  ReadingDirection,
+  Size2D,
+  SourceLanguage,
+} from "@manglify/shared/contracts";
+import {
+  buildPageRenderPlan,
+  createCanvasTextMeasurer,
+  createFallbackTextMeasurer,
+  type PageRenderPlan,
+  type RenderPlanOverlayItem,
+  type RenderPlanRegionInput,
+  type TextMeasurer,
+} from "@manglify/shared/layout";
+import type { PageJobProgress, PageRegionResult } from "@manglify/shared/pipeline";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { SanitizedJobMetadata, TranslationScope } from "./protocol.js";
+import { computeElementContentRect } from "./scanner.js";
+
+export const PAGE_TURN_MARGIN_PX = 48;
+const FAB_SIZE_PX = 48;
+const VERTICAL_SAFE_MARGIN_PX = 16;
+
+export interface OverlayPageEntry {
+  sourceId: string;
+  generation: number;
+  element: HTMLElement;
+  sourceSize: Size2D;
+  regions: PageRegionResult[];
+}
+
+export interface VisibleCapturePreviewData {
+  captureId: string;
+  previewBase64: string;
+  width: number;
+  height: number;
+  selectionViewportRect: PixelBox;
+}
+
+export interface OverlayErrorNotice {
+  code: string;
+  message: string;
+  blockedCdnOrigin?: string | undefined;
+}
+
+export interface OverlayControllerProps {
+  origin: string;
+  sourceLang: SourceLanguage;
+  readingDirection: ReadingDirection;
+  cleaning?: Cleaning | undefined;
+  scope: TranslationScope;
+  showSfx: boolean;
+  compareOriginal: boolean;
+  inspectMode: boolean;
+  drawerOpen: boolean;
+  fabPosition: { x: number; y: number };
+  progress: PageJobProgress | null;
+  pages: OverlayPageEntry[];
+  manualSelection?: Box | undefined;
+  interruptedJobs?: SanitizedJobMetadata[] | undefined;
+  visibleCapturePreview?: VisibleCapturePreviewData | null | undefined;
+  errorNotice?: OverlayErrorNotice | null | undefined;
+  estimatedChapterPages?: number | undefined;
+  onTranslate: () => void;
+  onCancel: () => void;
+  onRetryRegion: (sourceId: string, regionId: string) => void;
+  onApplyEnglishEdit: (sourceId: string, regionId: string, text: string) => void;
+  onApplyOcrEdit: (sourceId: string, regionId: string, text: string) => void;
+  onChangeProps: (
+    patch: Partial<
+      Pick<
+        OverlayControllerProps,
+        | "sourceLang"
+        | "readingDirection"
+        | "cleaning"
+        | "scope"
+        | "showSfx"
+        | "compareOriginal"
+        | "inspectMode"
+        | "drawerOpen"
+        | "manualSelection"
+      >
+    >,
+  ) => void;
+  onSaveFabPosition: (pos: { x: number; y: number }) => void;
+  onRequestVisibleCapture: (rect: PixelBox) => void;
+  onConfirmVisibleCapture: (captureId: string) => void;
+  onCancelVisibleCapture?: (() => void) | undefined;
+  onRetryInterruptedJob: (jobId: string) => void;
+  onRequestCdnPermission?: ((origin: string) => void) | undefined;
+  onOpenOptions?: (() => void) | undefined;
+}
+
+export function clampFabPosition(
+  x: number,
+  y: number,
+  viewportWidth: number,
+  viewportHeight: number,
+): { x: number; y: number } {
+  const safeVw = Math.max(PAGE_TURN_MARGIN_PX * 2 + FAB_SIZE_PX, viewportWidth);
+  const safeVh = Math.max(VERTICAL_SAFE_MARGIN_PX * 2 + FAB_SIZE_PX, viewportHeight);
+  const minX = PAGE_TURN_MARGIN_PX;
+  const maxX = Math.max(minX, safeVw - PAGE_TURN_MARGIN_PX - FAB_SIZE_PX);
+  const minY = VERTICAL_SAFE_MARGIN_PX;
+  const maxY = Math.max(minY, safeVh - VERTICAL_SAFE_MARGIN_PX - FAB_SIZE_PX);
+  return {
+    x: Math.round(Math.max(minX, Math.min(maxX, x))),
+    y: Math.round(Math.max(minY, Math.min(maxY, y))),
+  };
+}
+
+function toRenderPlanRegion(region: PageRegionResult): RenderPlanRegionInput {
+  return {
+    id: region.id,
+    workerRegionId: region.workerRegionId,
+    kind: region.kind,
+    vertical: region.vertical,
+    textBox: region.textBox,
+    ...(region.innerBox !== undefined ? { innerBox: region.innerBox } : {}),
+    ...(region.fillHex !== undefined ? { fillHex: region.fillHex } : {}),
+    sourceText: region.effectiveSourceText,
+    ...(region.translatedText !== undefined ? { translatedText: region.translatedText } : {}),
+    status: region.status,
+    confidence: region.confidence,
+    ...(region.providerId !== undefined ? { providerId: region.providerId } : {}),
+    ...(region.model !== undefined ? { model: region.model } : {}),
+    orderIndex: region.orderIndex,
+    ...(region.typography !== undefined ? { typography: region.typography } : {}),
+    ...(region.transientPatch !== undefined ? { transientPatch: region.transientPatch } : {}),
+  };
+}
+
+function createOverlayMeasurer(fontsLoaded: boolean): TextMeasurer {
+  if (typeof document !== "undefined") {
+    try {
+      const canvas = document.createElement("canvas");
+      const ctx = canvas.getContext("2d");
+      if (ctx) {
+        return createCanvasTextMeasurer(ctx, { isFontLoaded: fontsLoaded });
+      }
+    } catch {
+      // Fallback in non-canvas environments
+    }
+  }
+  return createFallbackTextMeasurer({ isFontLoaded: fontsLoaded });
+}
+
+function formatConfidence(confidence: number | null | undefined): string {
+  if (confidence === null || confidence === undefined || !Number.isFinite(confidence)) {
+    return "Unavailable";
+  }
+  return `${Math.round(confidence * 100)}%`;
+}
+
+function clampNormBox(box: Box): Box {
+  const width = Math.max(0.05, Math.min(1, box.width));
+  const height = Math.max(0.05, Math.min(1, box.height));
+  const x = Math.max(0, Math.min(1 - width, box.x));
+  const y = Math.max(0, Math.min(1 - height, box.y));
+  return {
+    x: Number(x.toFixed(4)),
+    y: Number(y.toFixed(4)),
+    width: Number(width.toFixed(4)),
+    height: Number(height.toFixed(4)),
+  };
+}
+
+interface ComputedPageOverlay {
+  sourceId: string;
+  elementRect: PixelBox;
+  plan: PageRenderPlan;
+}
+
+export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
+  const [holdCompare, setHoldCompare] = useState(false);
+  const [layoutTick, setLayoutTick] = useState(0);
+  const [fontsLoaded, setFontsLoaded] = useState(false);
+  const [selectedRegionKey, setSelectedRegionKey] = useState<{
+    sourceId: string;
+    regionId: string;
+  } | null>(null);
+  const [ocrDraft, setOcrDraft] = useState("");
+  const [englishDraft, setEnglishDraft] = useState("");
+  const [draggingFab, setDraggingFab] = useState<{
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+    moved: boolean;
+  } | null>(null);
+  const [draggingSelection, setDraggingSelection] = useState<{
+    mode: "move" | "resize";
+    startX: number;
+    startY: number;
+    origBox: Box;
+    pageWidth: number;
+    pageHeight: number;
+  } | null>(null);
+  const [liveFabPos, setLiveFabPos] = useState<{ x: number; y: number } | null>(null);
+  const drawerRef = useRef<HTMLElement | null>(null);
+  const fabRef = useRef<HTMLButtonElement | null>(null);
+
+  const viewportW = typeof window !== "undefined" ? window.innerWidth || 1024 : 1024;
+  const viewportH = typeof window !== "undefined" ? window.innerHeight || 768 : 768;
+
+  const clampedFab = useMemo(() => {
+    const raw = liveFabPos ?? props.fabPosition;
+    return clampFabPosition(raw.x, raw.y, viewportW, viewportH);
+  }, [liveFabPos, props.fabPosition, viewportW, viewportH]);
+
+  const selectionBox: Box = props.manualSelection ?? { x: 0.12, y: 0.12, width: 0.5, height: 0.35 };
+
+  // Recompute overlay positions on scroll, resize, visualViewport zoom, orientationchange, and font load
+  useEffect(() => {
+    let rafId = 0;
+    const schedule = (): void => {
+      if (rafId) return;
+      if (typeof requestAnimationFrame === "function") {
+        rafId = requestAnimationFrame(() => {
+          rafId = 0;
+          setLayoutTick((t) => t + 1);
+        });
+      } else {
+        setLayoutTick((t) => t + 1);
+      }
+    };
+
+    const resizeObserver =
+      typeof ResizeObserver !== "undefined" ? new ResizeObserver(schedule) : null;
+    const intersectionObserver =
+      typeof IntersectionObserver !== "undefined" ? new IntersectionObserver(schedule) : null;
+
+    for (const page of props.pages) {
+      resizeObserver?.observe(page.element);
+      intersectionObserver?.observe(page.element);
+    }
+
+    if (typeof window !== "undefined") {
+      window.addEventListener("scroll", schedule, { passive: true });
+      window.addEventListener("resize", schedule, { passive: true });
+      window.addEventListener("orientationchange", schedule);
+      window.visualViewport?.addEventListener("resize", schedule);
+      window.visualViewport?.addEventListener("scroll", schedule);
+    }
+
+    let fontActive = true;
+    if (typeof document !== "undefined" && document.fonts?.ready) {
+      void document.fonts.ready.then(() => {
+        if (fontActive) {
+          setFontsLoaded(true);
+          schedule();
+        }
+      });
+    }
+
+    return () => {
+      fontActive = false;
+      if (rafId && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(rafId);
+      }
+      resizeObserver?.disconnect();
+      intersectionObserver?.disconnect();
+      if (typeof window !== "undefined") {
+        window.removeEventListener("scroll", schedule);
+        window.removeEventListener("resize", schedule);
+        window.removeEventListener("orientationchange", schedule);
+        window.visualViewport?.removeEventListener("resize", schedule);
+        window.visualViewport?.removeEventListener("scroll", schedule);
+      }
+    };
+  }, [props.pages]);
+
+  const measurer = useMemo(() => createOverlayMeasurer(fontsLoaded), [fontsLoaded]);
+
+  const computedPages = useMemo<ComputedPageOverlay[]>(() => {
+    void layoutTick;
+    return props.pages.map((page) => {
+      const domRect = page.element.getBoundingClientRect();
+      const contentRect = computeElementContentRect(page.element);
+      const visibleRegions = props.showSfx
+        ? page.regions
+        : page.regions.filter((r) => r.kind !== "sfx");
+
+      const plan = buildPageRenderPlan({
+        sourceId: page.sourceId,
+        generation: page.generation,
+        sourceSize: page.sourceSize,
+        contentRect,
+        regions: visibleRegions.map(toRenderPlanRegion),
+        measurer,
+      });
+
+      return {
+        sourceId: page.sourceId,
+        elementRect: {
+          x: domRect.left,
+          y: domRect.top,
+          width: domRect.width,
+          height: domRect.height,
+        },
+        plan,
+      };
+    });
+  }, [props.pages, props.showSfx, measurer, layoutTick]);
+
+  const selectedRegion = useMemo(() => {
+    if (!selectedRegionKey) return null;
+    const page = props.pages.find((p) => p.sourceId === selectedRegionKey.sourceId);
+    return page?.regions.find((r) => r.id === selectedRegionKey.regionId) ?? null;
+  }, [props.pages, selectedRegionKey]);
+
+  useEffect(() => {
+    if (selectedRegion) {
+      setOcrDraft(selectedRegion.effectiveSourceText);
+      setEnglishDraft(selectedRegion.translatedText ?? "");
+    }
+  }, [selectedRegion]);
+
+  const isComparing = props.compareOriginal || holdCompare;
+
+  const handleSelectRegionItem = useCallback(
+    (sourceId: string, item: RenderPlanOverlayItem) => {
+      if (!props.inspectMode) return;
+      setSelectedRegionKey({ sourceId, regionId: item.id });
+    },
+    [props.inspectMode],
+  );
+
+  const handleSelectionKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLElement>) => {
+      const step = 0.02;
+      let next: Box | null = null;
+      if (e.shiftKey) {
+        if (e.key === "ArrowRight") next = { ...selectionBox, width: selectionBox.width + step };
+        if (e.key === "ArrowLeft") next = { ...selectionBox, width: selectionBox.width - step };
+        if (e.key === "ArrowDown") next = { ...selectionBox, height: selectionBox.height + step };
+        if (e.key === "ArrowUp") next = { ...selectionBox, height: selectionBox.height - step };
+      } else {
+        if (e.key === "ArrowRight") next = { ...selectionBox, x: selectionBox.x + step };
+        if (e.key === "ArrowLeft") next = { ...selectionBox, x: selectionBox.x - step };
+        if (e.key === "ArrowDown") next = { ...selectionBox, y: selectionBox.y + step };
+        if (e.key === "ArrowUp") next = { ...selectionBox, y: selectionBox.y - step };
+      }
+      if (next) {
+        e.preventDefault();
+        props.onChangeProps({ manualSelection: clampNormBox(next) });
+      }
+    },
+    [selectionBox, props],
+  );
+
+  const firstPage = props.pages[0];
+  const computeSelectionRect = (tick: number): PixelBox | null => {
+    void tick;
+    if (props.scope !== "region" || !firstPage) return null;
+    const domRect = firstPage.element.getBoundingClientRect();
+    const w = domRect.width || 800;
+    const h = domRect.height || 1200;
+    return {
+      x: Math.round(domRect.left + selectionBox.x * w),
+      y: Math.round(domRect.top + selectionBox.y * h),
+      width: Math.round(selectionBox.width * w),
+      height: Math.round(selectionBox.height * h),
+    };
+  };
+  const selectionPixelRect = computeSelectionRect(layoutTick);
+
+  return (
+    <div
+      data-testid="manglify-overlay-root"
+      style={{
+        position: "fixed",
+        inset: 0,
+        pointerEvents: "none",
+      }}
+    >
+      {/* Page overlays layer: pointer-events none outside inspect mode */}
+      <div
+        data-testid="pages-overlay-layer"
+        data-comparing={String(isComparing)}
+        style={{
+          position: "fixed",
+          inset: 0,
+          pointerEvents: "none",
+        }}
+      >
+        {!isComparing &&
+          computedPages.map((pageOverlay) => (
+            <div
+              key={pageOverlay.sourceId}
+              data-page-overlay={pageOverlay.sourceId}
+              style={{
+                position: "fixed",
+                left: `${pageOverlay.elementRect.x}px`,
+                top: `${pageOverlay.elementRect.y}px`,
+                width: `${pageOverlay.elementRect.width}px`,
+                height: `${pageOverlay.elementRect.height}px`,
+                pointerEvents: "none",
+              }}
+            >
+              {pageOverlay.plan.items.map((item) => {
+                if (!item.renderOverlay && !props.inspectMode) {
+                  return null;
+                }
+                const isSelected =
+                  selectedRegionKey?.sourceId === pageOverlay.sourceId &&
+                  selectedRegionKey?.regionId === item.id;
+
+                if (!item.renderOverlay) {
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      data-region-id={item.id}
+                      aria-label={`Untranslated or failed region ${item.sourceText}`}
+                      onClick={() => handleSelectRegionItem(pageOverlay.sourceId, item)}
+                      style={{
+                        position: "absolute",
+                        left: `${item.textBoxPx.x}px`,
+                        top: `${item.textBoxPx.y}px`,
+                        width: `${item.textBoxPx.width}px`,
+                        height: `${item.textBoxPx.height}px`,
+                        border: "1px dashed #f59e0b",
+                        background: "transparent",
+                        pointerEvents: props.inspectMode ? "auto" : "none",
+                        cursor: props.inspectMode ? "pointer" : "default",
+                      }}
+                    />
+                  );
+                }
+
+                const bubbleStyle: React.CSSProperties = {
+                  left: `${item.boxPx.x}px`,
+                  top: `${item.boxPx.y}px`,
+                  width: `${item.boxPx.width}px`,
+                  height: `${item.boxPx.height}px`,
+                  background:
+                    item.mode === "bubble" && item.fillHex
+                      ? item.fillHex
+                      : "rgba(15, 23, 42, 0.92)",
+                  color: item.inkHex,
+                  fontFamily: item.fontFamily,
+                  fontSize: `${item.fontSizePx}px`,
+                  lineHeight: `${item.lineHeightPx}px`,
+                  textAlign: item.align,
+                  padding: "2px 4px",
+                  border: "none",
+                  pointerEvents: props.inspectMode ? "auto" : "none",
+                  cursor: props.inspectMode ? "pointer" : "default",
+                };
+                const joinedLines = item.lines.join("\n");
+
+                if (props.inspectMode) {
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      data-region-id={item.id}
+                      data-mode={item.mode}
+                      data-selected={String(isSelected)}
+                      aria-label={`Inspect translated bubble: ${item.translatedText ?? ""}`}
+                      className="manglify-overlay-bubble"
+                      onClick={() => handleSelectRegionItem(pageOverlay.sourceId, item)}
+                      style={bubbleStyle}
+                    >
+                      <span style={{ whiteSpace: "pre" }}>{joinedLines}</span>
+                    </button>
+                  );
+                }
+
+                return (
+                  <div
+                    key={item.id}
+                    data-region-id={item.id}
+                    data-mode={item.mode}
+                    data-selected={String(isSelected)}
+                    className="manglify-overlay-bubble"
+                    style={bubbleStyle}
+                  >
+                    <span style={{ whiteSpace: "pre" }}>{joinedLines}</span>
+                  </div>
+                );
+              })}
+            </div>
+          ))}
+      </div>
+
+      {/* Accessible Manual Region Selection Box */}
+      {props.scope === "region" && selectionPixelRect && firstPage && (
+        <section
+          data-testid="manual-selection-box"
+          aria-label="Manual selection box"
+          className="manglify-selection-box"
+          onPointerDown={(e) => {
+            if ((e.target as HTMLElement).dataset.resizeHandle === "true") return;
+            const domRect = firstPage.element.getBoundingClientRect();
+            e.currentTarget.setPointerCapture?.(e.pointerId);
+            setDraggingSelection({
+              mode: "move",
+              startX: e.clientX,
+              startY: e.clientY,
+              origBox: selectionBox,
+              pageWidth: Math.max(1, domRect.width || 800),
+              pageHeight: Math.max(1, domRect.height || 1200),
+            });
+          }}
+          onPointerMove={(e) => {
+            if (!draggingSelection) return;
+            const dxNorm = (e.clientX - draggingSelection.startX) / draggingSelection.pageWidth;
+            const dyNorm = (e.clientY - draggingSelection.startY) / draggingSelection.pageHeight;
+            const nextBox =
+              draggingSelection.mode === "move"
+                ? {
+                    ...draggingSelection.origBox,
+                    x: draggingSelection.origBox.x + dxNorm,
+                    y: draggingSelection.origBox.y + dyNorm,
+                  }
+                : {
+                    ...draggingSelection.origBox,
+                    width: draggingSelection.origBox.width + dxNorm,
+                    height: draggingSelection.origBox.height + dyNorm,
+                  };
+            props.onChangeProps({ manualSelection: clampNormBox(nextBox) });
+          }}
+          onPointerUp={(e) => {
+            if (draggingSelection) {
+              e.currentTarget.releasePointerCapture?.(e.pointerId);
+              setDraggingSelection(null);
+            }
+          }}
+          onPointerCancel={() => {
+            setDraggingSelection(null);
+          }}
+          style={{
+            left: `${selectionPixelRect.x}px`,
+            top: `${selectionPixelRect.y}px`,
+            width: `${selectionPixelRect.width}px`,
+            height: `${selectionPixelRect.height}px`,
+            pointerEvents: "auto",
+            touchAction: "none",
+            cursor: "move",
+          }}
+        >
+          <button
+            type="button"
+            aria-label="Move or resize selection box with arrow keys and Shift plus arrow keys"
+            onKeyDown={handleSelectionKeyDown}
+            style={{
+              background: "#0284c7",
+              color: "#ffffff",
+              fontSize: "11px",
+              padding: "2px 6px",
+              borderRadius: "4px",
+              border: "none",
+              cursor: "move",
+            }}
+          >
+            Selected Region
+          </button>
+          <button
+            type="button"
+            data-resize-handle="true"
+            data-testid="manual-selection-resize-handle"
+            aria-label="Resize selection bottom-right corner"
+            onKeyDown={handleSelectionKeyDown}
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              const domRect = firstPage.element.getBoundingClientRect();
+              e.currentTarget.setPointerCapture?.(e.pointerId);
+              setDraggingSelection({
+                mode: "resize",
+                startX: e.clientX,
+                startY: e.clientY,
+                origBox: selectionBox,
+                pageWidth: Math.max(1, domRect.width || 800),
+                pageHeight: Math.max(1, domRect.height || 1200),
+              });
+            }}
+            onPointerMove={(e) => {
+              if (draggingSelection?.mode !== "resize") return;
+              e.stopPropagation();
+              const dxNorm = (e.clientX - draggingSelection.startX) / draggingSelection.pageWidth;
+              const dyNorm = (e.clientY - draggingSelection.startY) / draggingSelection.pageHeight;
+              props.onChangeProps({
+                manualSelection: clampNormBox({
+                  ...draggingSelection.origBox,
+                  width: draggingSelection.origBox.width + dxNorm,
+                  height: draggingSelection.origBox.height + dyNorm,
+                }),
+              });
+            }}
+            onPointerUp={(e) => {
+              if (draggingSelection?.mode === "resize") {
+                e.stopPropagation();
+                e.currentTarget.releasePointerCapture?.(e.pointerId);
+                setDraggingSelection(null);
+              }
+            }}
+            style={{
+              position: "absolute",
+              right: "-6px",
+              bottom: "-6px",
+              width: "16px",
+              height: "16px",
+              borderRadius: "999px",
+              border: "2px solid #ffffff",
+              background: "#0284c7",
+              cursor: "nwse-resize",
+              touchAction: "none",
+              padding: 0,
+            }}
+          />
+        </section>
+      )}
+
+      {/* Draggable Collapsible Floating Button */}
+      <button
+        ref={fabRef}
+        type="button"
+        data-testid="manglify-fab"
+        aria-expanded={props.drawerOpen}
+        aria-label={
+          props.drawerOpen ? "Close Manglify quick controls" : "Open Manglify quick controls"
+        }
+        className="manglify-fab"
+        onPointerDown={(e) => {
+          e.currentTarget.setPointerCapture?.(e.pointerId);
+          setDraggingFab({
+            startX: e.clientX,
+            startY: e.clientY,
+            origX: clampedFab.x,
+            origY: clampedFab.y,
+            moved: false,
+          });
+        }}
+        onPointerMove={(e) => {
+          if (!draggingFab) return;
+          const dx = e.clientX - draggingFab.startX;
+          const dy = e.clientY - draggingFab.startY;
+          if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
+            setDraggingFab({ ...draggingFab, moved: true });
+            setLiveFabPos(
+              clampFabPosition(
+                draggingFab.origX + dx,
+                draggingFab.origY + dy,
+                viewportW,
+                viewportH,
+              ),
+            );
+          }
+        }}
+        onPointerUp={(e) => {
+          e.currentTarget.releasePointerCapture?.(e.pointerId);
+          if (draggingFab?.moved && liveFabPos) {
+            const snapped = clampFabPosition(liveFabPos.x, liveFabPos.y, viewportW, viewportH);
+            props.onSaveFabPosition(snapped);
+            setLiveFabPos(null);
+            setDraggingFab(null);
+            return;
+          }
+          setDraggingFab(null);
+          const nextOpen = !props.drawerOpen;
+          props.onChangeProps({ drawerOpen: nextOpen });
+        }}
+        onPointerCancel={() => {
+          setLiveFabPos(null);
+          setDraggingFab(null);
+        }}
+        style={{
+          left: `${clampedFab.x}px`,
+          top: `${clampedFab.y}px`,
+          width: `${FAB_SIZE_PX}px`,
+          height: `${FAB_SIZE_PX}px`,
+          borderRadius: "999px",
+          background: "#0284c7",
+          color: "#ffffff",
+          border: "2px solid #7dd3fc",
+          fontWeight: 800,
+          fontSize: "14px",
+          boxShadow: "0 6px 18px rgba(2, 6, 23, 0.45)",
+          cursor: "pointer",
+          pointerEvents: "auto",
+        }}
+      >
+        M
+      </button>
+
+      {/* Collapsible Quick Drawer */}
+      {props.drawerOpen && (
+        <aside
+          ref={drawerRef}
+          data-testid="manglify-drawer"
+          role="dialog"
+          aria-label="Manglify quick translation drawer"
+          className="manglify-drawer"
+          style={{
+            left: `${Math.min(Math.max(16, clampedFab.x), Math.max(16, viewportW - 356))}px`,
+            top: `${Math.min(Math.max(16, clampedFab.y + FAB_SIZE_PX + 8), Math.max(16, viewportH - 420))}px`,
+            width: "340px",
+            maxHeight: "75vh",
+            overflowY: "auto",
+            background: "#0f172a",
+            border: "1px solid #334155",
+            borderRadius: "10px",
+            padding: "12px",
+            boxShadow: "0 14px 32px rgba(2, 6, 23, 0.7)",
+            display: "flex",
+            flexDirection: "column",
+            gap: "10px",
+            pointerEvents: "auto",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+            <strong style={{ fontSize: "14px", color: "#f8fafc" }}>Manglify</strong>
+            <div style={{ display: "flex", gap: "6px" }}>
+              {props.onOpenOptions && (
+                <button
+                  type="button"
+                  data-testid="drawer-open-options"
+                  onClick={props.onOpenOptions}
+                  style={btnSmallStyle}
+                >
+                  Settings
+                </button>
+              )}
+              <button
+                type="button"
+                aria-label="Collapse quick drawer"
+                onClick={() => props.onChangeProps({ drawerOpen: false })}
+                style={btnSmallStyle}
+              >
+                Close
+              </button>
+            </div>
+          </div>
+
+          {/* Interrupted Jobs Explicit Retry Banner */}
+          {props.interruptedJobs && props.interruptedJobs.length > 0 && (
+            <div
+              data-testid="interrupted-job-banner"
+              role="alert"
+              style={{
+                background: "#451a03",
+                border: "1px solid #f59e0b",
+                borderRadius: "6px",
+                padding: "8px",
+                fontSize: "12px",
+              }}
+            >
+              <div>Background stopped before finishing {props.interruptedJobs.length} job(s).</div>
+              {(() => {
+                const firstInterrupted = props.interruptedJobs?.[0];
+                if (!firstInterrupted) return null;
+                return (
+                  <button
+                    type="button"
+                    data-testid="retry-interrupted-btn"
+                    onClick={() => props.onRetryInterruptedJob(firstInterrupted.jobId)}
+                    style={{ ...btnPrimaryStyle, marginTop: "6px" }}
+                  >
+                    Retry Interrupted Job
+                  </button>
+                );
+              })()}
+            </div>
+          )}
+
+          {/* Error Notice */}
+          {props.errorNotice && (
+            <div
+              data-testid="overlay-error-banner"
+              role="alert"
+              style={{
+                background: "#450a0a",
+                border: "1px solid #ef4444",
+                borderRadius: "6px",
+                padding: "8px",
+                fontSize: "12px",
+              }}
+            >
+              <div>{props.errorNotice.message}</div>
+              {(() => {
+                const cdnOrigin = props.errorNotice?.blockedCdnOrigin;
+                if (!cdnOrigin || !props.onRequestCdnPermission) return null;
+                return (
+                  <button
+                    type="button"
+                    data-testid="grant-cdn-btn"
+                    onClick={() => props.onRequestCdnPermission?.(cdnOrigin)}
+                    style={{ ...btnSmallStyle, marginTop: "6px" }}
+                  >
+                    Allow CDN ({cdnOrigin})
+                  </button>
+                );
+              })()}
+            </div>
+          )}
+
+          {/* Scope */}
+          <fieldset
+            style={{ display: "flex", gap: "4px", border: 0, padding: 0, margin: 0 }}
+            aria-label="Translation scope"
+          >
+            {(["page", "region", "chapter"] as const).map((sc) => (
+              <button
+                key={sc}
+                type="button"
+                data-testid={`scope-${sc}`}
+                aria-pressed={props.scope === sc}
+                onClick={() => props.onChangeProps({ scope: sc })}
+                style={{
+                  ...btnSmallStyle,
+                  flex: 1,
+                  background: props.scope === sc ? "#0284c7" : "#1e293b",
+                }}
+              >
+                {sc === "page"
+                  ? "This Page"
+                  : sc === "region"
+                    ? "Select Region"
+                    : `Chapter (${props.estimatedChapterPages ?? props.pages.length})`}
+              </button>
+            ))}
+          </fieldset>
+
+          {props.scope === "region" && (
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: "4px" }}>
+              {(["x", "y", "width", "height"] as const).map((field) => (
+                <label key={field} style={{ fontSize: "11px", color: "#94a3b8" }}>
+                  {field.toUpperCase()}
+                  <input
+                    type="number"
+                    step="0.02"
+                    min="0"
+                    max="1"
+                    value={selectionBox[field]}
+                    onChange={(e) => {
+                      const val = Number.parseFloat(e.target.value);
+                      if (Number.isFinite(val)) {
+                        props.onChangeProps({
+                          manualSelection: clampNormBox({ ...selectionBox, [field]: val }),
+                        });
+                      }
+                    }}
+                    style={inputStyle}
+                  />
+                </label>
+              ))}
+            </div>
+          )}
+
+          {/* Language & Reading Direction */}
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "6px" }}>
+            <label style={fieldLabelStyle}>
+              Language
+              <select
+                data-testid="drawer-source-lang"
+                value={props.sourceLang}
+                onChange={(e) =>
+                  props.onChangeProps({ sourceLang: e.target.value as SourceLanguage })
+                }
+                style={inputStyle}
+              >
+                <option value="auto">Auto</option>
+                <option value="ja">Japanese</option>
+                <option value="ko">Korean</option>
+                <option value="zh">Chinese</option>
+              </select>
+            </label>
+            <label style={fieldLabelStyle}>
+              Direction
+              <select
+                data-testid="drawer-reading-dir"
+                value={props.readingDirection}
+                onChange={(e) =>
+                  props.onChangeProps({ readingDirection: e.target.value as ReadingDirection })
+                }
+                style={inputStyle}
+              >
+                <option value="rtl">RTL (Manga)</option>
+                <option value="ltr">LTR</option>
+                <option value="vertical-strip">Vertical Strip</option>
+              </select>
+            </label>
+          </div>
+
+          {/* Toggles: SFX, Compare Original, Inspect */}
+          <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+            <label style={{ display: "flex", alignItems: "center", gap: "4px", fontSize: "12px" }}>
+              <input
+                type="checkbox"
+                data-testid="sfx-toggle"
+                checked={props.showSfx}
+                onChange={(e) => props.onChangeProps({ showSfx: e.target.checked })}
+              />
+              Show SFX
+            </label>
+            <button
+              type="button"
+              data-testid="compare-toggle-btn"
+              aria-pressed={props.compareOriginal}
+              onClick={() => props.onChangeProps({ compareOriginal: !props.compareOriginal })}
+              style={btnSmallStyle}
+            >
+              {props.compareOriginal ? "View: Original" : "View: English"}
+            </button>
+            <button
+              type="button"
+              data-testid="hold-compare-btn"
+              onPointerDown={() => setHoldCompare(true)}
+              onPointerUp={() => setHoldCompare(false)}
+              onPointerLeave={() => setHoldCompare(false)}
+              style={btnSmallStyle}
+            >
+              Hold Original
+            </button>
+            <button
+              type="button"
+              data-testid="inspect-toggle-btn"
+              aria-pressed={props.inspectMode}
+              onClick={() => props.onChangeProps({ inspectMode: !props.inspectMode })}
+              style={{
+                ...btnSmallStyle,
+                background: props.inspectMode ? "#0284c7" : "#1e293b",
+              }}
+            >
+              {props.inspectMode ? "Inspect: ON" : "Inspect"}
+            </button>
+          </div>
+
+          {/* Actions: Translate, Cancel, Visible Capture */}
+          <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+            <button
+              type="button"
+              data-testid="translate-btn"
+              onClick={props.onTranslate}
+              style={btnPrimaryStyle}
+            >
+              Translate
+            </button>
+            <button
+              type="button"
+              data-testid="cancel-btn"
+              onClick={props.onCancel}
+              style={{ ...btnSmallStyle, background: "#7f1d1d", borderColor: "#ef4444" }}
+            >
+              Cancel
+            </button>
+            {selectionPixelRect && (
+              <button
+                type="button"
+                data-testid="visible-capture-btn"
+                onClick={() => props.onRequestVisibleCapture(selectionPixelRect)}
+                style={btnSmallStyle}
+              >
+                Preview Visible Crop
+              </button>
+            )}
+          </div>
+
+          {/* Progress Status */}
+          <div
+            data-testid="overlay-progress"
+            role="status"
+            aria-live="polite"
+            style={{
+              fontSize: "12px",
+              color: "#cbd5e1",
+              background: "#020617",
+              padding: "6px 8px",
+              borderRadius: "6px",
+              border: "1px solid #1e293b",
+            }}
+          >
+            {props.progress
+              ? `Stage: ${props.progress.stage} · ${props.progress.completedRegions}/${props.progress.totalRegions} done · ${props.progress.failedRegions} failed`
+              : `Ready on ${props.origin} (${props.pages.length} reader image(s))`}
+          </div>
+
+          {/* User-initiated Visible Capture Local Crop Preview */}
+          {props.visibleCapturePreview && (
+            <div
+              data-testid="visible-capture-preview"
+              style={{
+                background: "#020617",
+                border: "1px solid #38bdf8",
+                borderRadius: "6px",
+                padding: "8px",
+                display: "flex",
+                flexDirection: "column",
+                gap: "6px",
+              }}
+            >
+              <div style={{ fontSize: "12px", fontWeight: 700 }}>
+                Local Crop Preview ({props.visibleCapturePreview.width}x
+                {props.visibleCapturePreview.height})
+              </div>
+              <img
+                alt="Cropped visible area preview"
+                src={`data:image/png;base64,${props.visibleCapturePreview.previewBase64}`}
+                style={{ maxWidth: "100%", maxHeight: "140px", objectFit: "contain" }}
+              />
+              <div style={{ display: "flex", gap: "6px" }}>
+                <button
+                  type="button"
+                  data-testid="confirm-visible-capture-btn"
+                  onClick={() => {
+                    const capId = props.visibleCapturePreview?.captureId;
+                    if (capId) props.onConfirmVisibleCapture(capId);
+                  }}
+                  style={btnPrimaryStyle}
+                >
+                  Send Cropped Region
+                </button>
+                {props.onCancelVisibleCapture && (
+                  <button
+                    type="button"
+                    onClick={props.onCancelVisibleCapture}
+                    style={btnSmallStyle}
+                  >
+                    Discard
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Region Inspector & Edit Controls */}
+          {props.inspectMode && selectedRegion && (
+            <div
+              data-testid="region-inspector"
+              style={{
+                background: "#020617",
+                border: "1px solid #334155",
+                borderRadius: "6px",
+                padding: "8px",
+                display: "flex",
+                flexDirection: "column",
+                gap: "6px",
+              }}
+            >
+              <div style={{ fontSize: "11px", color: "#94a3b8" }}>
+                Confidence: <strong>{formatConfidence(selectedRegion.confidence)}</strong> ·
+                Provider: <strong>{selectedRegion.providerId ?? "none"}</strong>
+              </div>
+              <label style={fieldLabelStyle}>
+                Source OCR ({selectedRegion.sourceText})
+                <textarea
+                  data-testid="inspect-ocr-input"
+                  rows={2}
+                  value={ocrDraft}
+                  onInput={(e) => setOcrDraft((e.target as HTMLTextAreaElement).value)}
+                  onChange={(e) => setOcrDraft(e.target.value)}
+                  style={inputStyle}
+                />
+              </label>
+              <button
+                type="button"
+                data-testid="apply-ocr-btn"
+                onClick={() =>
+                  props.onApplyOcrEdit(selectedRegion.sourceId, selectedRegion.id, ocrDraft)
+                }
+                style={btnSmallStyle}
+              >
+                Save OCR &amp; Re-translate
+              </button>
+
+              <label style={fieldLabelStyle}>
+                English Translation
+                <textarea
+                  data-testid="inspect-english-input"
+                  rows={2}
+                  value={englishDraft}
+                  onInput={(e) => setEnglishDraft((e.target as HTMLTextAreaElement).value)}
+                  onChange={(e) => setEnglishDraft(e.target.value)}
+                  style={inputStyle}
+                />
+              </label>
+              <div style={{ display: "flex", gap: "6px" }}>
+                <button
+                  type="button"
+                  data-testid="apply-english-btn"
+                  onClick={() =>
+                    props.onApplyEnglishEdit(
+                      selectedRegion.sourceId,
+                      selectedRegion.id,
+                      englishDraft,
+                    )
+                  }
+                  style={btnPrimaryStyle}
+                >
+                  Apply English Edit
+                </button>
+                <button
+                  type="button"
+                  data-testid="retry-region-btn"
+                  onClick={() => props.onRetryRegion(selectedRegion.sourceId, selectedRegion.id)}
+                  style={btnSmallStyle}
+                >
+                  Retry Region
+                </button>
+              </div>
+            </div>
+          )}
+        </aside>
+      )}
+    </div>
+  );
+};
+
+const btnSmallStyle: React.CSSProperties = {
+  border: "1px solid #334155",
+  background: "#1e293b",
+  color: "#f8fafc",
+  padding: "4px 8px",
+  borderRadius: "6px",
+  cursor: "pointer",
+  fontSize: "12px",
+  fontWeight: 600,
+};
+
+const btnPrimaryStyle: React.CSSProperties = {
+  ...btnSmallStyle,
+  background: "#0284c7",
+  borderColor: "#38bdf8",
+};
+
+const fieldLabelStyle: React.CSSProperties = {
+  display: "flex",
+  flexDirection: "column",
+  gap: "3px",
+  fontSize: "11px",
+  color: "#94a3b8",
+};
+
+const inputStyle: React.CSSProperties = {
+  width: "100%",
+  background: "#1e293b",
+  color: "#f8fafc",
+  border: "1px solid #334155",
+  borderRadius: "5px",
+  padding: "4px 6px",
+  fontSize: "12px",
+};
+
+export interface MountedShadowOverlay {
+  host: HTMLElement;
+  shadow: ShadowRoot;
+  mountNode: HTMLElement;
+  renderElement: (props: OverlayControllerProps) => React.ReactElement;
+  destroy: () => void;
+}
+
+export function mountOverlayShadowDom(options: {
+  stylesheetUrl: string;
+  targetParent?: HTMLElement | undefined;
+}): MountedShadowOverlay {
+  const existing = document.querySelector('[data-manglify-root="true"]');
+  if (existing) {
+    existing.remove();
+  }
+
+  const host = document.createElement("div");
+  host.setAttribute("data-manglify-root", "true");
+  host.style.cssText =
+    "position:fixed;inset:0;z-index:2147483647;pointer-events:none;background:transparent;";
+
+  const shadow = host.attachShadow({ mode: "open" });
+
+  const link = document.createElement("link");
+  link.rel = "stylesheet";
+  link.href = options.stylesheetUrl;
+  shadow.appendChild(link);
+
+  const mountNode = document.createElement("div");
+  mountNode.className = "manglify-shadow-mount";
+  shadow.appendChild(mountNode);
+
+  const parent = options.targetParent ?? document.body ?? document.documentElement;
+  parent.appendChild(host);
+
+  return {
+    host,
+    shadow,
+    mountNode,
+    renderElement: (props: OverlayControllerProps) => React.createElement(ManglifyOverlay, props),
+    destroy: () => {
+      host.remove();
+    },
+  };
+}

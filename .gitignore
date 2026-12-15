@@ -40,6 +40,8 @@ node_modules/
 dist/
 .turbo/
 .next/
+.wxt/
+.output/
 coverage/
 *.tsbuildinfo
 test-results/

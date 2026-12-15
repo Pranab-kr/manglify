@@ -1,0 +1,40 @@
+{
+  "name": "@manglify/extension",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wxt",
+    "dev:firefox": "wxt -b firefox --mv3",
+    "build:chrome": "wxt build -b chrome",
+    "build:firefox": "wxt build -b firefox --mv3",
+    "build": "pnpm run build:chrome && pnpm run build:firefox",
+    "lint:firefox": "web-ext lint --source-dir=.output/firefox-mv3",
+    "typecheck": "wxt prepare && tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:e2e": "playwright test",
+    "test:android": "web-ext run --target=firefox-android --source-dir=.output/firefox-mv3"
+  },
+  "dependencies": {
+    "@fontsource/comic-neue": "5.3.1",
+    "@manglify/shared": "workspace:*",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.0",
+    "@tailwindcss/vite": "4.3.5",
+    "@types/chrome": "0.3.10",
+    "@types/node": "26.6.12",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "@wxt-dev/module-react": "1.2.2",
+    "fake-indexeddb": "6.2.9",
+    "happy-dom": "21.0.4",
+    "tailwindcss": "4.3.5",
+    "vite": "8.4.4",
+    "vitest": "5.1.2",
+    "web-ext": "10.10.0",
+    "wxt": "0.21.5"
+  }
+}

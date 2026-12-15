@@ -1,0 +1,611 @@
+import "fake-indexeddb/auto";
+import { IndexedDbCacheStore } from "@manglify/shared/cache";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { BackgroundOrchestrator } from "../src/jobs.js";
+import { PermissionRegistry } from "../src/permissions.js";
+import type { BrowserApiAdapter } from "../src/protocol.js";
+
+function createTestBrowserApi(): BrowserApiAdapter & {
+  grantedOrigins: Set<string>;
+  storageMap: Map<string, unknown>;
+} {
+  const grantedOrigins = new Set<string>(["http://127.0.0.1/*"]);
+  const storageMap = new Map<string, unknown>();
+
+  return {
+    runtimeId: "manglify-jobs-test",
+    extensionOrigin: "chrome-extension://manglify-jobs-test",
+    grantedOrigins,
+    storageMap,
+    getURL(path) {
+      return `chrome-extension://manglify-jobs-test/${path}`;
+    },
+    storage: {
+      async get(keys) {
+        if (typeof keys === "string") {
+          return storageMap.has(keys) ? { [keys]: storageMap.get(keys) } : {};
+        }
+        const out: Record<string, unknown> = {};
+        for (const k of keys) {
+          if (storageMap.has(k)) out[k] = storageMap.get(k);
+        }
+        return out;
+      },
+      async set(items) {
+        for (const [k, v] of Object.entries(items)) {
+          storageMap.set(k, structuredClone(v));
+        }
+      },
+      async remove(keys) {
+        const list = Array.isArray(keys) ? keys : [keys];
+        for (const k of list) storageMap.delete(k);
+      },
+    },
+    permissions: {
+      async contains({ origins }) {
+        return origins.every((o) => grantedOrigins.has(o));
+      },
+      async request({ origins }) {
+        for (const o of origins) grantedOrigins.add(o);
+        return true;
+      },
+      async remove({ origins }) {
+        for (const o of origins) grantedOrigins.delete(o);
+        return true;
+      },
+    },
+    tabs: {
+      async get(tabId) {
+        return { id: tabId, active: true, windowId: 1, url: "https://manga.example/page/1" };
+      },
+      async query() {
+        return [{ id: 1, active: true, windowId: 1, url: "https://manga.example/page/1" }];
+      },
+      async captureVisibleTab() {
+        return "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+      },
+    },
+    scripting: {
+      async executeScript() {},
+    },
+  };
+}
+
+describe("Extension job lifecycle, restart recovery, and paired PC routing", () => {
+  let browserApi: ReturnType<typeof createTestBrowserApi>;
+  let registry: PermissionRegistry;
+  let cacheStore: IndexedDbCacheStore;
+
+  beforeEach(async () => {
+    browserApi = createTestBrowserApi();
+    registry = new PermissionRegistry({ browserApi, now: () => 1_700_000_000_000 });
+    await registry.loadFromStorage();
+    cacheStore = new IndexedDbCacheStore({
+      dbName: `manglify-ext-test-${Math.random().toString(36).slice(2)}`,
+    });
+    await cacheStore.init();
+  });
+
+  it("navigation cancels in-flight work and discards late responses", async () => {
+    let releaseOcr!: () => void;
+    const ocrStarted = new Promise<void>((resolve) => {
+      releaseOcr = resolve;
+    });
+    let ocrAborted = false;
+
+    const slowFetch = vi.fn<typeof fetch>(async (_url, init) => {
+      releaseOcr();
+      await new Promise<void>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          ocrAborted = true;
+          reject(new DOMException("Aborted", "AbortError"));
+        });
+      });
+      return new Response("", { status: 500 });
+    });
+
+    await registry.setWorkerConfig({
+      baseUrl: "http://127.0.0.1:8000",
+      route: "loopback",
+      pipelineVersion: "2.0.0",
+      options: { sourceLang: "ja", readingDirection: "rtl", cleaning: "solid" },
+      consentGranted: true,
+    });
+    await registry.setProviderConfig({
+      id: "ollama",
+      revision: 1,
+      baseUrl: "http://127.0.0.1:11434/v1",
+      model: "qwen2.5:7b",
+      route: "loopback",
+      mode: "text",
+      jsonMode: "auto",
+      timeoutMs: 10_000,
+      maxConcurrency: 1,
+    });
+    await registry.setProviderConsent("ollama", { allowVision: false, revoked: false });
+
+    const orchestrator = new BackgroundOrchestrator({
+      browserApi,
+      registry,
+      cacheStore,
+      fetchImpl: slowFetch,
+    });
+    await orchestrator.init();
+
+    const session = await orchestrator.activateTab(1, {
+      origin: "https://manga.example",
+      activatedBy: "action",
+    });
+
+    const jobPromise = orchestrator.startTranslationJob({
+      tabId: 1,
+      frameId: 0,
+      generation: session.generation,
+      scope: "page",
+      imageId: "img-1",
+      localPixels: {
+        bytes: new Uint8Array([137, 80, 78, 71]),
+        mimeType: "image/png",
+        width: 800,
+        height: 1200,
+      },
+    });
+
+    await ocrStarted;
+    // Simulate navigation to page 2 -> cancels active jobs and bumps generation
+    await orchestrator.onTabUpdated(1, { url: "https://manga.example/page/2", status: "loading" });
+
+    const result = await jobPromise;
+    expect(ocrAborted).toBe(true);
+    expect(result.status === "cancelled" || result.status === "stale").toBe(true);
+  });
+
+  it("persists only sanitized job metadata and surfaces explicit retry after restart without replaying paid requests", async () => {
+    const fetchMock = vi.fn<typeof fetch>();
+
+    // Simulate a persisted interrupted job stored before service worker termination
+    await browserApi.storage.set({
+      "manglify:persisted_jobs:v1": [
+        {
+          jobId: "job-prev-1",
+          tabId: 42,
+          frameId: 0,
+          generation: 3,
+          origin: "https://reader.example",
+          scope: "page",
+          status: "translating",
+          totalRegions: 4,
+          completedRegions: 1,
+          failedRegions: 0,
+          interrupted: false,
+          createdAt: 1_700_000_000_000,
+          updatedAt: 1_700_000_001_000,
+        },
+      ],
+    });
+
+    const orchestrator = new BackgroundOrchestrator({
+      browserApi,
+      registry,
+      cacheStore,
+      fetchImpl: fetchMock,
+    });
+    await orchestrator.init();
+
+    // Restart must NEVER automatically replay paid requests
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const jobs = await orchestrator.getPersistedJobs();
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]?.status).toBe("interrupted");
+    expect(jobs[0]?.interrupted).toBe(true);
+
+    // Persisted storage contains zero secrets, prompts, or dialogue
+    const rawPersisted = JSON.stringify(await browserApi.storage.get("manglify:persisted_jobs:v1"));
+    expect(rawPersisted).not.toContain("sk-");
+    expect(rawPersisted).not.toContain("prompt");
+
+    // Explicit user retry clears interrupted marker and requires an explicit user trigger
+    const retryRes = await orchestrator.retryInterruptedJob("job-prev-1");
+    expect(retryRes.ok).toBe(true);
+    expect(retryRes.job?.interrupted).toBe(false);
+  });
+
+  it("authenticates paired phone-to-PC OCR and inference over an approved HTTPS paired connection and rejects unauthenticated or local-only access", async () => {
+    browserApi.grantedOrigins.add("https://pc-pair.tail.ts.net/*");
+
+    const seenAuthHeaders: Array<{ url: string; auth: string | null }> = [];
+    const pairedFetch = vi.fn<typeof fetch>(async (url, init) => {
+      const headers = new Headers(init?.headers);
+      const authHeader = headers.get("authorization");
+      seenAuthHeaders.push({ url: String(url), auth: authHeader });
+
+      if (authHeader !== "Bearer pair-secret-token-99") {
+        return new Response(
+          JSON.stringify({ version: 1, code: "unauthorized", retryable: false }),
+          { status: 401, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      if (String(url).includes("/api/v1/ocr")) {
+        return new Response(
+          JSON.stringify({
+            version: 1,
+            width: 800,
+            height: 1200,
+            pipelineVersion: "2.0.0",
+            detectedLanguage: "ja",
+            bubbles: [
+              {
+                id: "b1",
+                textBox: { x: 0.2, y: 0.2, width: 0.3, height: 0.2 },
+                innerBox: { x: 0.2, y: 0.2, width: 0.3, height: 0.2 },
+                kind: "speech",
+                vertical: true,
+                sourceText: "ペア接続テスト",
+                confidence: 0.95,
+                fillHex: "#FFFFFF",
+              },
+            ],
+            patches: [],
+            timingMs: 18,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      return new Response(
+        JSON.stringify({
+          id: "chat-pair-1",
+          model: "qwen2.5:14b",
+          choices: [
+            {
+              index: 0,
+              message: {
+                role: "assistant",
+                content: JSON.stringify({
+                  lines: [{ id: "img-pair-1::b1", text: "Paired connection works" }],
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+
+    await registry.setWorkerConfig({
+      baseUrl: "https://pc-pair.tail.ts.net:8443",
+      route: "paired",
+      pipelineVersion: "2.0.0",
+      options: { sourceLang: "ja", readingDirection: "rtl", cleaning: "solid" },
+      consentGranted: true,
+    });
+    await registry.setProviderConfig({
+      id: "paired-pc",
+      revision: 1,
+      baseUrl: "https://pc-pair.tail.ts.net:8443/llm/v1",
+      model: "qwen2.5:14b",
+      route: "paired",
+      mode: "text",
+      jsonMode: "auto",
+      timeoutMs: 10_000,
+      maxConcurrency: 1,
+    });
+    await registry.setProviderConsent("paired-pc", { allowVision: false, revoked: false });
+    await registry.updateTranslationSettings({ primaryProviderId: "paired-pc" });
+
+    const orchestrator = new BackgroundOrchestrator({
+      browserApi,
+      registry,
+      cacheStore,
+      fetchImpl: pairedFetch,
+    });
+    await orchestrator.init();
+    const session = await orchestrator.activateTab(1, {
+      origin: "https://manga.example",
+      activatedBy: "action",
+    });
+
+    // 1. In local-only mode, paired route is strictly rejected with zero fetches
+    await registry.setNetworkMode("local-only");
+    const localBlocked = await orchestrator.startTranslationJob({
+      tabId: 1,
+      frameId: 0,
+      generation: session.generation,
+      scope: "page",
+      imageId: "img-pair-1",
+      localPixels: {
+        bytes: new Uint8Array([1, 2, 3, 4]),
+        mimeType: "image/png",
+        width: 800,
+        height: 1200,
+      },
+    });
+    expect(localBlocked.status === "failed" || localBlocked.status === "blocked").toBe(true);
+    expect(pairedFetch).not.toHaveBeenCalled();
+
+    // 2. Switch to paired mode WITHOUT pairing approval/token -> still rejected with zero fetches
+    await registry.setNetworkMode("paired");
+    const unauthBlocked = await orchestrator.startTranslationJob({
+      tabId: 1,
+      frameId: 0,
+      generation: session.generation,
+      scope: "page",
+      imageId: "img-pair-1",
+      localPixels: {
+        bytes: new Uint8Array([1, 2, 3, 4]),
+        mimeType: "image/png",
+        width: 800,
+        height: 1200,
+      },
+    });
+    expect(unauthBlocked.status === "failed" || unauthBlocked.status === "blocked").toBe(true);
+    expect(pairedFetch).not.toHaveBeenCalled();
+
+    // 3. Approve pairing origin + set auth tokens -> succeeds for both OCR and LLM
+    await registry.approvePairingOrigin("https://pc-pair.tail.ts.net:8443", "Home Desktop PC");
+    await registry.setWorkerToken("https://pc-pair.tail.ts.net:8443", "pair-secret-token-99");
+    await registry.setProviderCredential(
+      "paired-pc",
+      "https://pc-pair.tail.ts.net:8443",
+      "pair-secret-token-99",
+    );
+
+    const pairedRes = await orchestrator.startTranslationJob({
+      tabId: 1,
+      frameId: 0,
+      generation: session.generation,
+      scope: "page",
+      imageId: "img-pair-1",
+      localPixels: {
+        bytes: new Uint8Array([1, 2, 3, 4]),
+        mimeType: "image/png",
+        width: 800,
+        height: 1200,
+      },
+    });
+    expect(pairedRes.status).toBe("completed");
+    if (pairedRes.status === "completed") {
+      expect(pairedRes.regions[0]?.translatedText).toBe("Paired connection works");
+    }
+    expect(seenAuthHeaders).toHaveLength(2);
+    expect(seenAuthHeaders[0]?.auth).toBe("Bearer pair-secret-token-99");
+    expect(seenAuthHeaders[1]?.auth).toBe("Bearer pair-secret-token-99");
+  });
+
+  it("supports reopening from cache without network calls and independent clearData controls", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (url) => {
+      if (String(url).includes("/api/v1/ocr")) {
+        return new Response(
+          JSON.stringify({
+            version: 1,
+            width: 800,
+            height: 1200,
+            pipelineVersion: "2.0.0",
+            detectedLanguage: "ja",
+            bubbles: [
+              {
+                id: "b1",
+                textBox: { x: 0.1, y: 0.1, width: 0.4, height: 0.2 },
+                innerBox: { x: 0.1, y: 0.1, width: 0.4, height: 0.2 },
+                kind: "speech",
+                vertical: true,
+                sourceText: "キャッシュ",
+                confidence: 0.99,
+                fillHex: "#FFFFFF",
+              },
+            ],
+            patches: [],
+            timingMs: 10,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          model: "qwen2.5:7b",
+          choices: [
+            {
+              message: {
+                role: "assistant",
+                content: JSON.stringify({
+                  lines: [{ id: "img-cache-1::b1", text: "Cached line" }],
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+
+    await registry.setWorkerConfig({
+      baseUrl: "http://127.0.0.1:8000",
+      route: "loopback",
+      pipelineVersion: "2.0.0",
+      options: { sourceLang: "ja", readingDirection: "rtl", cleaning: "solid" },
+      consentGranted: true,
+    });
+    await registry.setProviderConfig({
+      id: "ollama",
+      revision: 1,
+      baseUrl: "http://127.0.0.1:11434/v1",
+      model: "qwen2.5:7b",
+      route: "loopback",
+      mode: "text",
+      jsonMode: "auto",
+      timeoutMs: 10_000,
+      maxConcurrency: 1,
+    });
+    await registry.setProviderConsent("ollama", { allowVision: false, revoked: false });
+
+    const orchestrator = new BackgroundOrchestrator({
+      browserApi,
+      registry,
+      cacheStore,
+      fetchImpl: fetchMock,
+    });
+    await orchestrator.init();
+    const session = await orchestrator.activateTab(1, {
+      origin: "https://manga.example",
+      activatedBy: "action",
+    });
+
+    const first = await orchestrator.startTranslationJob({
+      tabId: 1,
+      frameId: 0,
+      generation: session.generation,
+      scope: "page",
+      imageId: "img-cache-1",
+      localPixels: {
+        bytes: new Uint8Array([9, 8, 7, 6]),
+        mimeType: "image/png",
+        width: 800,
+        height: 1200,
+      },
+    });
+    expect(first.status).toBe("completed");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    // Reopen / rerun -> hits both OCR and translation caches (0 extra fetch calls)
+    const second = await orchestrator.startTranslationJob({
+      tabId: 1,
+      frameId: 0,
+      generation: session.generation,
+      scope: "page",
+      imageId: "img-cache-1",
+      localPixels: {
+        bytes: new Uint8Array([9, 8, 7, 6]),
+        mimeType: "image/png",
+        width: 800,
+        height: 1200,
+      },
+    });
+    expect(second.status).toBe("completed");
+    if (second.status === "completed") {
+      expect(second.ocrFromCache).toBe(true);
+      expect(second.translationFromCache).toBe(true);
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    // Independent clear controls
+    await orchestrator.clearData("history");
+    expect(await orchestrator.getPersistedJobs()).toHaveLength(0);
+    expect((await cacheStore.stats()).ocrCount).toBe(1);
+
+    await orchestrator.clearData("cache");
+    expect((await cacheStore.stats()).ocrCount).toBe(0);
+    expect((await cacheStore.stats()).translationCount).toBe(0);
+  });
+
+  it("prefers active consented provider when two provider configs share the same origin", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (url) => {
+      if (String(url).includes("/api/v1/ocr")) {
+        return new Response(
+          JSON.stringify({
+            version: 1,
+            width: 800,
+            height: 1200,
+            pipelineVersion: "2.0.0",
+            detectedLanguage: "ja",
+            bubbles: [
+              {
+                id: "b1",
+                textBox: { x: 0.1, y: 0.1, width: 0.4, height: 0.2 },
+                innerBox: { x: 0.1, y: 0.1, width: 0.4, height: 0.2 },
+                kind: "speech",
+                vertical: true,
+                sourceText: "重複オリジン",
+                confidence: 0.9,
+                fillHex: "#FFFFFF",
+              },
+            ],
+            patches: [],
+            timingMs: 5,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          model: "qwen2.5:7b",
+          choices: [
+            {
+              message: {
+                role: "assistant",
+                content: JSON.stringify({
+                  lines: [{ id: "img-shared-origin::b1", text: "Resolved active provider" }],
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+
+    await registry.setWorkerConfig({
+      baseUrl: "http://127.0.0.1:8000",
+      route: "loopback",
+      pipelineVersion: "2.0.0",
+      options: { sourceLang: "ja", readingDirection: "rtl", cleaning: "solid" },
+      consentGranted: true,
+    });
+    // Both ollama (primary, consented) and custom (unconsented) share http://127.0.0.1:11434
+    await registry.setProviderConfig({
+      id: "ollama",
+      revision: 1,
+      baseUrl: "http://127.0.0.1:11434/v1",
+      model: "qwen2.5:7b",
+      route: "loopback",
+      mode: "text",
+      jsonMode: "auto",
+      timeoutMs: 10_000,
+      maxConcurrency: 1,
+    });
+    await registry.setProviderConfig({
+      id: "custom",
+      revision: 1,
+      baseUrl: "http://127.0.0.1:11434/v1",
+      model: "other-model",
+      route: "loopback",
+      mode: "text",
+      jsonMode: "auto",
+      timeoutMs: 10_000,
+      maxConcurrency: 1,
+    });
+    await registry.setProviderConsent("ollama", { allowVision: false, revoked: false });
+    await registry.updateTranslationSettings({ primaryProviderId: "ollama" });
+
+    const orchestrator = new BackgroundOrchestrator({
+      browserApi,
+      registry,
+      cacheStore,
+      fetchImpl: fetchMock,
+    });
+    await orchestrator.init();
+    const session = await orchestrator.activateTab(1, {
+      origin: "https://manga.example",
+      activatedBy: "action",
+    });
+
+    const result = await orchestrator.startTranslationJob({
+      tabId: 1,
+      frameId: 0,
+      generation: session.generation,
+      scope: "page",
+      imageId: "img-shared-origin",
+      localPixels: {
+        bytes: new Uint8Array([1, 2, 3, 4]),
+        mimeType: "image/png",
+        width: 800,
+        height: 1200,
+      },
+    });
+    expect(result.status).toBe("completed");
+    if (result.status === "completed") {
+      expect(result.regions[0]?.translatedText).toBe("Resolved active provider");
+    }
+  });
+});

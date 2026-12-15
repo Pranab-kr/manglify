@@ -1,0 +1,397 @@
+import type { PixelBox } from "@manglify/shared/contracts";
+import { type ContentRectResult, computeContainedContentRect } from "@manglify/shared/layout";
+import type { RegisteredImageDescriptor } from "./protocol.js";
+
+export interface CandidateFilterOptions {
+  minWidth?: number | undefined;
+  minHeight?: number | undefined;
+  minArea?: number | undefined;
+}
+
+const DEFAULT_MIN_WIDTH = 180;
+const DEFAULT_MIN_HEIGHT = 80;
+const DEFAULT_MIN_AREA = 28_000;
+const NON_READER_ANCESTOR_SELECTOR =
+  "header, nav, footer, button, [role='navigation'], [role='banner']";
+const NON_READER_TOKEN_RE =
+  /(?:^|[\s_-])(avatar|icon|emoji|badge|favicon|logo|spinner|thumb)(?:$|[\s_-])/i;
+
+function getElementDimensions(el: Element): {
+  renderedWidth: number;
+  renderedHeight: number;
+  naturalWidth: number;
+  naturalHeight: number;
+  rect: PixelBox;
+} {
+  const domRect = el.getBoundingClientRect();
+  const renderedWidth = domRect.width || Number((el as HTMLElement).getAttribute("width")) || 0;
+  const renderedHeight = domRect.height || Number((el as HTMLElement).getAttribute("height")) || 0;
+
+  let naturalWidth = renderedWidth;
+  let naturalHeight = renderedHeight;
+  if (el instanceof HTMLImageElement) {
+    naturalWidth = el.naturalWidth || renderedWidth;
+    naturalHeight = el.naturalHeight || renderedHeight;
+  } else if (el instanceof HTMLCanvasElement) {
+    naturalWidth = el.width || renderedWidth;
+    naturalHeight = el.height || renderedHeight;
+  }
+
+  return {
+    renderedWidth,
+    renderedHeight,
+    naturalWidth,
+    naturalHeight,
+    rect: {
+      x: domRect.left,
+      y: domRect.top,
+      width: renderedWidth,
+      height: renderedHeight,
+    },
+  };
+}
+
+export function resolveImageSourceUrl(el: HTMLImageElement | HTMLCanvasElement): string | null {
+  if (el instanceof HTMLCanvasElement) {
+    return `${globalThis.location?.origin ?? "http://localhost"}/#canvas`;
+  }
+
+  const candidates = [
+    el.currentSrc,
+    el.getAttribute("src"),
+    el.getAttribute("data-src"),
+    el.getAttribute("data-lazy-src"),
+    el.getAttribute("data-original"),
+  ];
+
+  for (const candidate of candidates) {
+    const trimmed = candidate?.trim();
+    if (!trimmed) {
+      continue;
+    }
+    try {
+      const base = globalThis.location?.href || "http://localhost/";
+      const resolved = new URL(trimmed, base);
+      return resolved.toString();
+    } catch {}
+  }
+  return null;
+}
+
+export function isReaderCandidate(el: Element, options: CandidateFilterOptions = {}): boolean {
+  if (!(el instanceof HTMLImageElement) && !(el instanceof HTMLCanvasElement)) {
+    return false;
+  }
+  if (el.getAttribute("aria-hidden") === "true") {
+    return false;
+  }
+  if (el.closest(NON_READER_ANCESTOR_SELECTOR)) {
+    return false;
+  }
+
+  const style = globalThis.getComputedStyle ? globalThis.getComputedStyle(el) : null;
+  if (style) {
+    if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") {
+      return false;
+    }
+  }
+
+  const url = resolveImageSourceUrl(el);
+  if (el instanceof HTMLImageElement) {
+    if (!url) {
+      return false;
+    }
+    const lowerUrl = url.toLowerCase();
+    if (lowerUrl.endsWith(".svg") || lowerUrl.startsWith("data:image/svg+xml")) {
+      return false;
+    }
+  }
+
+  const minWidth = options.minWidth ?? DEFAULT_MIN_WIDTH;
+  const minHeight = options.minHeight ?? DEFAULT_MIN_HEIGHT;
+  const minArea = options.minArea ?? DEFAULT_MIN_AREA;
+  const dims = getElementDimensions(el);
+
+  const width = Math.max(dims.renderedWidth, dims.naturalWidth);
+  const height = Math.max(dims.renderedHeight, dims.naturalHeight);
+  if (width < minWidth || height < minHeight) {
+    return false;
+  }
+  if (width * height < minArea) {
+    return false;
+  }
+
+  const hintText = `${el.className ?? ""} ${el.getAttribute("alt") ?? ""} ${el.id ?? ""}`;
+  if (NON_READER_TOKEN_RE.test(hintText) && Math.max(width, height) < 320) {
+    return false;
+  }
+
+  return true;
+}
+
+export function computeElementContentRect(el: HTMLElement): ContentRectResult {
+  const domRect = el.getBoundingClientRect();
+  const style = globalThis.getComputedStyle ? globalThis.getComputedStyle(el) : null;
+  const padLeft = style ? Number.parseFloat(style.paddingLeft) || 0 : 0;
+  const padRight = style ? Number.parseFloat(style.paddingRight) || 0 : 0;
+  const padTop = style ? Number.parseFloat(style.paddingTop) || 0 : 0;
+  const padBottom = style ? Number.parseFloat(style.paddingBottom) || 0 : 0;
+  const borderLeft = style ? Number.parseFloat(style.borderLeftWidth) || 0 : 0;
+  const borderRight = style ? Number.parseFloat(style.borderRightWidth) || 0 : 0;
+  const borderTop = style ? Number.parseFloat(style.borderTopWidth) || 0 : 0;
+  const borderBottom = style ? Number.parseFloat(style.borderBottomWidth) || 0 : 0;
+
+  const boxWidth = Math.max(
+    1,
+    (domRect.width || el.clientWidth || 1) - padLeft - padRight - borderLeft - borderRight,
+  );
+  const boxHeight = Math.max(
+    1,
+    (domRect.height || el.clientHeight || 1) - padTop - padBottom - borderTop - borderBottom,
+  );
+  const offsetX = borderLeft + padLeft;
+  const offsetY = borderTop + padTop;
+
+  let naturalW = boxWidth;
+  let naturalH = boxHeight;
+  if (el instanceof HTMLImageElement) {
+    naturalW = el.naturalWidth || boxWidth;
+    naturalH = el.naturalHeight || boxHeight;
+  } else if (el instanceof HTMLCanvasElement) {
+    naturalW = el.width || boxWidth;
+    naturalH = el.height || boxHeight;
+  }
+
+  const objectFit = style?.objectFit || "fill";
+  if (objectFit === "contain" || objectFit === "scale-down") {
+    const contained = computeContainedContentRect(boxWidth, boxHeight, naturalW, naturalH);
+    if (objectFit === "scale-down" && naturalW <= boxWidth && naturalH <= boxHeight) {
+      return {
+        x: offsetX + (boxWidth - naturalW) / 2,
+        y: offsetY + (boxHeight - naturalH) / 2,
+        width: naturalW,
+        height: naturalH,
+        scale: 1,
+      };
+    }
+    return {
+      x: offsetX + contained.x,
+      y: offsetY + contained.y,
+      width: contained.width,
+      height: contained.height,
+      scale: contained.scale,
+    };
+  }
+
+  if (objectFit === "cover") {
+    const scale = Math.max(boxWidth / Math.max(1, naturalW), boxHeight / Math.max(1, naturalH));
+    const width = naturalW * scale;
+    const height = naturalH * scale;
+    return {
+      x: offsetX + (boxWidth - width) / 2,
+      y: offsetY + (boxHeight - height) / 2,
+      width,
+      height,
+      scale,
+    };
+  }
+
+  return {
+    x: offsetX,
+    y: offsetY,
+    width: boxWidth,
+    height: boxHeight,
+    scale: boxWidth / Math.max(1, naturalW),
+  };
+}
+
+export interface ReaderScannerOptions extends CandidateFilterOptions {
+  onScan: (images: RegisteredImageDescriptor[], elementsById: Map<string, HTMLElement>) => void;
+  onNodeRecycled?: ((previousId: string, newId: string, el: HTMLElement) => void) | undefined;
+  onSpaNavigation?: ((newHref: string) => void) | undefined;
+}
+
+export class ReaderScanner {
+  private readonly root: Document | HTMLElement;
+  private readonly options: ReaderScannerOptions;
+  private readonly idByElement = new WeakMap<HTMLElement, { id: string; url: string }>();
+  private readonly elementsById = new Map<string, HTMLElement>();
+  private nextId = 1;
+  private lastHref = globalThis.location?.href ?? "";
+  private mutationObserver: MutationObserver | null = null;
+  private intersectionObserver: IntersectionObserver | null = null;
+  private destroyed = false;
+
+  constructor(root: Document | HTMLElement, options: ReaderScannerOptions) {
+    this.root = root;
+    this.options = options;
+  }
+
+  private readonly onRouteChange = (): void => {
+    const nextHref = globalThis.location?.href ?? "";
+    if (nextHref && nextHref !== this.lastHref) {
+      this.lastHref = nextHref;
+      this.elementsById.clear();
+      this.options.onSpaNavigation?.(nextHref);
+    }
+    this.scanNow();
+  };
+
+  private assignElementId(el: HTMLElement, resolvedUrl: string): string {
+    const existing = this.idByElement.get(el);
+    if (existing) {
+      if (existing.url === resolvedUrl) {
+        return existing.id;
+      }
+      // Recycled DOM node swapped src -> issue fresh ID and notify listeners
+      const nextId = `img-${this.nextId++}`;
+      this.elementsById.delete(existing.id);
+      this.idByElement.set(el, { id: nextId, url: resolvedUrl });
+      this.elementsById.set(nextId, el);
+      this.options.onNodeRecycled?.(existing.id, nextId, el);
+      return nextId;
+    }
+
+    const id = `img-${this.nextId++}`;
+    this.idByElement.set(el, { id, url: resolvedUrl });
+    this.elementsById.set(id, el);
+    return id;
+  }
+
+  scanNow(): RegisteredImageDescriptor[] {
+    if (this.destroyed) {
+      return [];
+    }
+
+    const currentHref = globalThis.location?.href ?? "";
+    if (currentHref && currentHref !== this.lastHref) {
+      this.lastHref = currentHref;
+      this.elementsById.clear();
+      this.options.onSpaNavigation?.(currentHref);
+    }
+
+    const pageOrigin = (() => {
+      try {
+        return new URL(currentHref || "http://localhost/").origin;
+      } catch {
+        return "http://localhost";
+      }
+    })();
+
+    const nodes = this.root.querySelectorAll("img, canvas");
+    const descriptors: RegisteredImageDescriptor[] = [];
+    const activeIds = new Set<string>();
+
+    for (const node of nodes) {
+      if (!isReaderCandidate(node, this.options)) {
+        continue;
+      }
+      const el = node as HTMLImageElement | HTMLCanvasElement;
+      const url = resolveImageSourceUrl(el);
+      if (!url) {
+        continue;
+      }
+
+      let origin = pageOrigin;
+      try {
+        origin = new URL(url).origin;
+      } catch {
+        origin = pageOrigin;
+      }
+
+      const id = this.assignElementId(el, url);
+      activeIds.add(id);
+      const dims = getElementDimensions(el);
+
+      descriptors.push({
+        id,
+        url,
+        origin,
+        sameOrigin: el instanceof HTMLCanvasElement || origin === pageOrigin,
+        width: Math.round(dims.renderedWidth),
+        height: Math.round(dims.renderedHeight),
+        naturalWidth: Math.round(dims.naturalWidth),
+        naturalHeight: Math.round(dims.naturalHeight),
+        rect: dims.rect,
+        sourceKind: el instanceof HTMLCanvasElement ? "canvas" : "img",
+      });
+
+      this.intersectionObserver?.observe(el);
+    }
+
+    for (const existingId of [...this.elementsById.keys()]) {
+      if (!activeIds.has(existingId)) {
+        this.elementsById.delete(existingId);
+      }
+    }
+
+    this.options.onScan(descriptors, new Map(this.elementsById));
+    return descriptors;
+  }
+
+  getElementById(id: string): HTMLElement | undefined {
+    return this.elementsById.get(id);
+  }
+
+  observe(): void {
+    if (this.destroyed) {
+      return;
+    }
+
+    if (typeof IntersectionObserver !== "undefined" && !this.intersectionObserver) {
+      this.intersectionObserver = new IntersectionObserver(() => {
+        this.scanNow();
+      });
+    }
+
+    if (typeof MutationObserver !== "undefined" && !this.mutationObserver) {
+      const targetNode = this.root instanceof Document ? this.root.documentElement : this.root;
+      if (targetNode) {
+        this.mutationObserver = new MutationObserver((mutations) => {
+          let relevant = false;
+          for (const mutation of mutations) {
+            if (mutation.type === "childList") {
+              relevant = true;
+              break;
+            }
+            if (
+              mutation.type === "attributes" &&
+              (mutation.target instanceof HTMLImageElement ||
+                mutation.target instanceof HTMLCanvasElement)
+            ) {
+              relevant = true;
+              break;
+            }
+          }
+          if (relevant) {
+            this.scanNow();
+          }
+        });
+        this.mutationObserver.observe(targetNode, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ["src", "srcset", "data-src", "data-lazy-src", "data-original"],
+        });
+      }
+    }
+
+    if (typeof globalThis.addEventListener === "function") {
+      globalThis.addEventListener("popstate", this.onRouteChange);
+      globalThis.addEventListener("hashchange", this.onRouteChange);
+    }
+  }
+
+  destroy(): void {
+    this.destroyed = true;
+    this.mutationObserver?.disconnect();
+    this.mutationObserver = null;
+    this.intersectionObserver?.disconnect();
+    this.intersectionObserver = null;
+    this.elementsById.clear();
+    if (typeof globalThis.removeEventListener === "function") {
+      globalThis.removeEventListener("popstate", this.onRouteChange);
+      globalThis.removeEventListener("hashchange", this.onRouteChange);
+    }
+  }
+}
