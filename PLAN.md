@@ -1,0 +1,60 @@
+# Manglify implementation plan
+
+**Goal** — Let a reader translate Japanese manga, Korean manhwa and Simplified or Traditional Chinese manhua into English, with each line placed back in its speech bubble. Readers can activate the extension on a page or open their own files in the web reader.
+
+**Start with [Phase 0](docs/phases/phase-00-feasibility.md).** The workspace contains plans only. No model, speed, memory budget or browser combination has passed a test yet.
+
+## Roadmap
+
+This table owns phase status. Each phase has its own checklist, verification commands and evidence requirements. The order below is the recommended delivery sequence. The web and extension clients share the same prerequisite.
+
+| Phase | Plan | Depends on | Status | Evidence required to finish |
+| --- | --- | --- | --- | --- |
+| 0 | [Feasibility](docs/phases/phase-00-feasibility.md) | None | Pending | Four language samples, a split bubble, two endpoint types and a measured hardware baseline |
+| 1 | [Shared core](docs/phases/phase-01-shared-core.md) | 0 | Pending | Validated contracts, provider client, cache boundaries and automated checks |
+| 2 | [Detection and OCR](docs/phases/phase-02-ocr-detection.md) | 1 | Pending | Bounded in-memory worker, bubble association and seam tests |
+| 3 | [Translation and typesetting](docs/phases/phase-03-translation-typesetting.md) | 2 | Pending | A local image demo with editable, correctly positioned English overlays |
+| 4 | [Browser extension](docs/phases/phase-04-extension.md) | 3 | Pending | Working desktop and Firefox Android translation with permission and denial tests |
+| 5 | [Web reader and editor](docs/phases/phase-05-web-app.md) | 3 | Pending | Local archive reading, corrections, glossary and export on desktop and mobile |
+| 6 | [Quality and performance](docs/phases/phase-06-optimization.md) | 4, 5 | Pending | Context, cancellation, cache correctness, optional inpainting and measured regressions |
+| 7 | [Release](docs/phases/phase-07-release.md) | 6 | Pending | Reproducible packages, device results, disclosures and self-hosting instructions |
+
+## Product scope
+
+- **First usable flow** — Select a page or region, choose source language or Auto, review OCR, translate, compare with the original and retry or edit one line. A failed translation leaves the source visible.
+- **Default route** — The client sends selected pixels to a user-chosen OCR worker. The client sends only dialogue and relevant text context to a separately chosen OpenAI-compatible text endpoint. Users can run both locally. No Manglify account or billing service is required.
+- **Optional routes** — Direct vision sends pixels to a vision provider with separate consent. A fallback provider requires explicit destination consent. A local-only setting disallows cloud routing. Provider restrictions and missing capabilities must be visible.
+- **Reading** — Support right-to-left pages, left-to-right pages and vertical strips. Begin with one page. Prefetch and automatic site activation are opt-in. Include accessible manual selection for missed regions.
+- **Web files** — Images, folders and CBZ/ZIP form the baseline. CBR support depends on a tested browser decoder. Display a useful unsupported-format message otherwise.
+- **Later work** — Safari extension packaging, native apps, account sync and a managed translation proxy are outside this release. Keep provider credentials out of settings transfers.
+
+## Browser targets
+
+| Priority | Targets | Acceptance rule |
+| --- | --- | --- |
+| Required | Chrome desktop, Firefox desktop, Firefox Android | Test each in Phase 4 and repeat with release builds. A resized desktop window cannot establish Android support. |
+| Secondary | Edge desktop, Brave desktop, Edge Android | Record installation method and tested versions. Claim support only after a successful device run. |
+| Experimental | Lemur, Quetta | Publish limitations per tested build. Keep failures separate from required targets. |
+| Web reader | Desktop Chromium and Firefox, Android and iOS browsers | Test local file selection, reading, correction and export on real mobile browsers. |
+
+Compatibility depends on the reader site, permissions and access to rendered images. Explain unavailable pages and preserve the original. See [browser decisions](docs/DECISIONS.md).
+
+## How to work through a phase
+
+1. Read its linked specifications. Move the row to **In progress** when its prerequisites pass. Use **Blocked** with the missing evidence if a required test cannot run.
+2. For each task, add the named failing check, implement the smallest working change, rerun that check and tick verified steps. Keep changes independently reviewable.
+3. Run the phase gate from the repository root. Record command results, device or model versions, limitations and links to sanitized evidence in `docs/results/phase-NN.md`. Keep personal pages and secrets out of evidence.
+4. Mark **Done** only after the gate passes. If a target fails, document the trade-off in [decisions](docs/DECISIONS.md) and rerun affected checks before claiming support.
+
+## Engineering references
+
+| Question | Source of truth |
+| --- | --- |
+| Which component owns each operation? | [Architecture](docs/ARCHITECTURE.md) |
+| What crosses a process or cache boundary? | [API contracts](docs/API_CONTRACTS.md) |
+| How do local, cloud and vision routes behave? | [AI providers](docs/AI_PROVIDERS.md) |
+| How are text, bubbles and split strips handled? | [OCR pipeline](docs/OCR_PIPELINE.md) |
+| What can be requested, sent or retained? | [Security](docs/SECURITY.md) and [privacy](docs/PRIVACY.md) |
+| What does the reader see? | [Interaction design](docs/UI_UX.md) |
+| What proves a phase works? | [Testing and benchmarks](docs/TESTING.md) |
+| How should future changes be coordinated? | [Contributor guide](AGENTS.md) |
