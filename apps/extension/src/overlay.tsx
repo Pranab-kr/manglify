@@ -10,9 +10,11 @@ import {
   buildPageRenderPlan,
   createCanvasTextMeasurer,
   createFallbackTextMeasurer,
+  DEFAULT_SFX_PREFERENCE,
   type PageRenderPlan,
   type RenderPlanOverlayItem,
   type RenderPlanRegionInput,
+  type SfxPreference,
   type TextMeasurer,
 } from "@manglify/shared/layout";
 import type { PageJobProgress, PageRegionResult } from "@manglify/shared/pipeline";
@@ -53,6 +55,7 @@ export interface OverlayControllerProps {
   cleaning?: Cleaning | undefined;
   scope: TranslationScope;
   showSfx: boolean;
+  sfxPreference?: SfxPreference | undefined;
   compareOriginal: boolean;
   inspectMode: boolean;
   drawerOpen: boolean;
@@ -78,6 +81,7 @@ export interface OverlayControllerProps {
         | "cleaning"
         | "scope"
         | "showSfx"
+        | "sfxPreference"
         | "compareOriginal"
         | "inspectMode"
         | "drawerOpen"
@@ -275,22 +279,25 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
 
   const measurer = useMemo(() => createOverlayMeasurer(fontsLoaded), [fontsLoaded]);
 
+  const effectiveSfxPreference: SfxPreference =
+    props.sfxPreference ?? (props.showSfx === true ? "caption" : DEFAULT_SFX_PREFERENCE);
+
   const computedPages = useMemo<ComputedPageOverlay[]>(() => {
     void layoutTick;
     return props.pages.map((page) => {
       const domRect = page.element.getBoundingClientRect();
       const contentRect = computeElementContentRect(page.element);
-      const visibleRegions = props.showSfx
-        ? page.regions
-        : page.regions.filter((r) => r.kind !== "sfx");
 
       const plan = buildPageRenderPlan({
         sourceId: page.sourceId,
         generation: page.generation,
         sourceSize: page.sourceSize,
         contentRect,
-        regions: visibleRegions.map(toRenderPlanRegion),
+        regions: page.regions.map(toRenderPlanRegion),
         measurer,
+        options: {
+          sfxPreference: effectiveSfxPreference,
+        },
       });
 
       return {
@@ -304,7 +311,7 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
         plan,
       };
     });
-  }, [props.pages, props.showSfx, measurer, layoutTick]);
+  }, [props.pages, effectiveSfxPreference, measurer, layoutTick]);
 
   const selectedRegion = useMemo(() => {
     if (!selectedRegionKey) return null;
@@ -437,8 +444,9 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
                   top: `${item.boxPx.y}px`,
                   width: `${item.boxPx.width}px`,
                   height: `${item.boxPx.height}px`,
-                  background:
-                    item.mode === "bubble" && item.fillHex
+                  background: item.transientPatch
+                    ? "transparent"
+                    : item.mode === "bubble" && item.fillHex
                       ? item.fillHex
                       : "rgba(15, 23, 42, 0.92)",
                   color: item.inkHex,
@@ -452,36 +460,55 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
                   cursor: props.inspectMode ? "pointer" : "default",
                 };
                 const joinedLines = item.lines.join("\n");
+                const patchNode = item.transientPatch ? (
+                  <img
+                    data-testid="region-patch"
+                    alt=""
+                    src={`data:image/webp;base64,${item.transientPatch.webpBase64}`}
+                    style={{
+                      position: "absolute",
+                      left: `${item.transientPatch.boundsPx.x}px`,
+                      top: `${item.transientPatch.boundsPx.y}px`,
+                      width: `${item.transientPatch.boundsPx.width}px`,
+                      height: `${item.transientPatch.boundsPx.height}px`,
+                      pointerEvents: "none",
+                    }}
+                  />
+                ) : null;
 
                 if (props.inspectMode) {
                   return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      data-region-id={item.id}
-                      data-mode={item.mode}
-                      data-selected={String(isSelected)}
-                      aria-label={`Inspect translated bubble: ${item.translatedText ?? ""}`}
-                      className="manglify-overlay-bubble"
-                      onClick={() => handleSelectRegionItem(pageOverlay.sourceId, item)}
-                      style={bubbleStyle}
-                    >
-                      <span style={{ whiteSpace: "pre" }}>{joinedLines}</span>
-                    </button>
+                    <React.Fragment key={item.id}>
+                      {patchNode}
+                      <button
+                        type="button"
+                        data-region-id={item.id}
+                        data-mode={item.mode}
+                        data-selected={String(isSelected)}
+                        aria-label={`Inspect translated bubble: ${item.translatedText ?? ""}`}
+                        className="manglify-overlay-bubble"
+                        onClick={() => handleSelectRegionItem(pageOverlay.sourceId, item)}
+                        style={bubbleStyle}
+                      >
+                        <span style={{ whiteSpace: "pre" }}>{joinedLines}</span>
+                      </button>
+                    </React.Fragment>
                   );
                 }
 
                 return (
-                  <div
-                    key={item.id}
-                    data-region-id={item.id}
-                    data-mode={item.mode}
-                    data-selected={String(isSelected)}
-                    className="manglify-overlay-bubble"
-                    style={bubbleStyle}
-                  >
-                    <span style={{ whiteSpace: "pre" }}>{joinedLines}</span>
-                  </div>
+                  <React.Fragment key={item.id}>
+                    {patchNode}
+                    <div
+                      data-region-id={item.id}
+                      data-mode={item.mode}
+                      data-selected={String(isSelected)}
+                      className="manglify-overlay-bubble"
+                      style={bubbleStyle}
+                    >
+                      <span style={{ whiteSpace: "pre" }}>{joinedLines}</span>
+                    </div>
+                  </React.Fragment>
                 );
               })}
             </div>
@@ -889,14 +916,24 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
 
           {/* Toggles: SFX, Compare Original, Inspect */}
           <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
-            <label style={{ display: "flex", alignItems: "center", gap: "4px", fontSize: "12px" }}>
-              <input
-                type="checkbox"
-                data-testid="sfx-toggle"
-                checked={props.showSfx}
-                onChange={(e) => props.onChangeProps({ showSfx: e.target.checked })}
-              />
-              Show SFX
+            <label style={fieldLabelStyle}>
+              <span>SFX Mode</span>
+              <select
+                data-testid="sfx-preference"
+                value={effectiveSfxPreference}
+                onChange={(e) => {
+                  const nextPref = e.target.value as SfxPreference;
+                  props.onChangeProps({
+                    sfxPreference: nextPref,
+                    showSfx: nextPref !== "preserve",
+                  });
+                }}
+                style={inputStyle}
+              >
+                <option value="preserve">Preserve art (default)</option>
+                <option value="caption">Caption</option>
+                <option value="clean-and-replace">Clean &amp; Replace</option>
+              </select>
             </label>
             <button
               type="button"

@@ -1,4 +1,5 @@
 import {
+  type FetchLike,
   type ProviderClientContext,
   type ProviderConfig,
   type TranslationSettings,
@@ -23,6 +24,7 @@ import type {
 import {
   assembleSeamTranslation,
   authorizeAndPlanNeighborSeam,
+  ChapterContextManager,
   composeSeamStripPngBytes,
   type OcrWorkerConfig,
   type PageJobProgress,
@@ -34,6 +36,7 @@ import {
   requestWorkerOcr,
   resolveOcrWorkerPolicy,
   retryRegion,
+  type SeamStripPlan,
   sortRegionsInReadingOrder,
   translateSource,
 } from "@manglify/shared/pipeline";
@@ -324,29 +327,36 @@ export function buildPageContextWindow(
   pages: readonly WebPageState[],
   targetIndex: number,
   maxPriorPages = 3,
+  modelMaxInputTokens?: number,
 ): PageContextWindow {
-  const start = Math.max(0, targetIndex - maxPriorPages);
-  const window: PageContextWindow = [];
-  for (let i = start; i < targetIndex; i += 1) {
+  const manager = new ChapterContextManager();
+  for (let i = 0; i < targetIndex; i += 1) {
     const p = pages[i];
     if (!p) continue;
-    const sourceLines: string[] = [];
-    const translatedLines: string[] = [];
-    for (const reg of p.regions) {
-      if (reg.status === "translated" && reg.translatedText?.trim()) {
-        sourceLines.push(reg.sourceText);
-        translatedLines.push(reg.translatedText);
-      }
-    }
-    if (translatedLines.length > 0) {
-      window.push({
+    const acceptedLines = p.regions
+      .filter((reg) => reg.status === "translated" && reg.translatedText?.trim())
+      .map((reg) => ({
+        id: reg.id,
+        sourceText: reg.sourceText,
+        translatedText: reg.translatedText ?? "",
+        manualOverride: p.editsById.get(reg.id)?.correctedTranslation !== undefined,
+      }));
+    if (acceptedLines.length > 0) {
+      manager.acceptPage({
+        chapterId: "web-reader",
+        tabId: "web-tab",
         pageIndex: i,
-        source: sourceLines.join(" / "),
-        translated: translatedLines.join(" / "),
+        lines: acceptedLines,
       });
     }
   }
-  return window;
+  return manager.buildContextWindow({
+    chapterId: "web-reader",
+    tabId: "web-tab",
+    targetPageIndex: targetIndex,
+    maxPages: maxPriorPages,
+    modelMaxInputTokens,
+  }).entries;
 }
 
 function pageResultToStudioRegions(
@@ -607,6 +617,7 @@ async function getOrRequestCachedOcr(params: {
       ? S
       : never
     : never;
+  fetchImpl?: FetchLike | undefined;
   signal?: AbortSignal | undefined;
 }): Promise<{ ocr: OcrPage | OcrRecord; fromCache: boolean; ocrKey: string }> {
   const digest = await sha256Hex(params.bytes);
@@ -628,7 +639,7 @@ async function getOrRequestCachedOcr(params: {
     params.mimeType,
     params.ocrWorker,
     params.network,
-    undefined,
+    params.fetchImpl,
     params.signal,
   );
   await params.db.cacheStore?.putOcr(WEB_PROFILE_ID, ocrKey, createOcrRecord(fresh));
@@ -647,6 +658,9 @@ export async function runWebSeamPairTranslation(params: {
   allowSeamNeighbors: boolean;
   db: WebWorkspaceDatabase;
   signal?: AbortSignal | undefined;
+  composeStripBytes?:
+    | ((plan: SeamStripPlan, top: LocalPageEntry, bottom: LocalPageEntry) => Promise<Uint8Array>)
+    | undefined;
 }): Promise<{
   topRegions: StudioExportRegionInput[];
   bottomRegions: StudioExportRegionInput[];
@@ -708,19 +722,25 @@ export async function runWebSeamPairTranslation(params: {
     );
   }
 
-  const [topImg, botImg, topWorkerImg, botWorkerImg] = await Promise.all([
-    decodeImageForSeam(topPage.entry),
-    decodeImageForSeam(bottomPage.entry),
+  const [topWorkerImg, botWorkerImg] = await Promise.all([
     convertEntryBytesForWorker(topPage.entry),
     convertEntryBytesForWorker(bottomPage.entry),
   ]);
 
   let stripBytes: Uint8Array;
-  try {
-    stripBytes = await composeSeamStripPngBytes(planned.plan, topImg.image, botImg.image);
-  } finally {
-    topImg.cleanup();
-    botImg.cleanup();
+  if (params.composeStripBytes) {
+    stripBytes = await params.composeStripBytes(planned.plan, topPage.entry, bottomPage.entry);
+  } else {
+    const [topImg, botImg] = await Promise.all([
+      decodeImageForSeam(topPage.entry),
+      decodeImageForSeam(bottomPage.entry),
+    ]);
+    try {
+      stripBytes = await composeSeamStripPngBytes(planned.plan, topImg.image, botImg.image);
+    } finally {
+      topImg.cleanup();
+      botImg.cleanup();
+    }
   }
 
   const [topOcrRes, botOcrRes, stripOcrRes] = await Promise.all([
@@ -730,6 +750,7 @@ export async function runWebSeamPairTranslation(params: {
       ocrWorker,
       network: translation.network,
       db,
+      fetchImpl: providerContext.fetchImpl,
       signal,
     }),
     getOrRequestCachedOcr({
@@ -738,6 +759,7 @@ export async function runWebSeamPairTranslation(params: {
       ocrWorker,
       network: translation.network,
       db,
+      fetchImpl: providerContext.fetchImpl,
       signal,
     }),
     getOrRequestCachedOcr({
@@ -747,6 +769,7 @@ export async function runWebSeamPairTranslation(params: {
       network: translation.network,
       db,
       seamSegments: planned.plan.segments,
+      fetchImpl: providerContext.fetchImpl,
       signal,
     }),
   ]);

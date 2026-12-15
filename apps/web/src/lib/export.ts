@@ -4,9 +4,11 @@ import {
   computeContainedContentRect,
   createCanvasTextMeasurer,
   createFallbackTextMeasurer,
+  DEFAULT_SFX_PREFERENCE,
   type PageRenderPlan,
   type RenderPlanRegionInput,
   renderPlanToCanvas,
+  type SfxPreference,
   type TextMeasurer,
 } from "@manglify/shared/layout";
 import { Zip, ZipPassThrough } from "fflate";
@@ -32,6 +34,7 @@ export interface StudioRenderPlanOptions {
   maxFontSizePx?: number | undefined;
   captionFontSizePx?: number | undefined;
   allowSolidFill?: boolean | undefined;
+  sfxPreference?: SfxPreference | undefined;
   expiredPatchPolicy?: ExpiredPatchPolicy | undefined;
   now?: number | undefined;
   patchTtlMs?: number | undefined;
@@ -113,6 +116,7 @@ export function buildStudioPageRenderPlan(params: {
   regions: readonly StudioExportRegionInput[];
   measurer: TextMeasurer;
   showSfx?: boolean | undefined;
+  sfxPreference?: SfxPreference | undefined;
   options?: StudioRenderPlanOptions | undefined;
 }): PageRenderPlan {
   const {
@@ -122,12 +126,17 @@ export function buildStudioPageRenderPlan(params: {
     containerSize,
     regions,
     measurer,
-    showSfx = true,
+    showSfx,
+    sfxPreference,
     options = {},
   } = params;
 
   const now = options.now ?? Date.now();
   const ttlMs = options.patchTtlMs ?? DEFAULT_PATCH_TTL_MS;
+  const resolvedSfxPreference: SfxPreference =
+    options.sfxPreference ??
+    sfxPreference ??
+    (showSfx === true ? "caption" : DEFAULT_SFX_PREFERENCE);
 
   const contentRect = computeContainedContentRect(
     containerSize.width,
@@ -136,21 +145,19 @@ export function buildStudioPageRenderPlan(params: {
     sourceSize.height,
   );
 
-  const effectiveRegions: RenderPlanRegionInput[] = regions
-    .filter((r) => showSfx || r.kind !== "sfx")
-    .map((region) => {
-      const expired = isRegionPatchExpired(region, now, ttlMs);
-      if (expired) {
-        // Always fall back to non-destructive caption while a patch is expired until regenerated
-        return {
-          ...region,
-          innerBox: undefined,
-          fillHex: undefined,
-          transientPatch: undefined,
-        };
-      }
-      return region;
-    });
+  const effectiveRegions: RenderPlanRegionInput[] = regions.map((region) => {
+    const expired = isRegionPatchExpired(region, now, ttlMs);
+    if (expired) {
+      // Always fall back to non-destructive caption while a patch is expired until regenerated
+      return {
+        ...region,
+        innerBox: undefined,
+        fillHex: undefined,
+        transientPatch: undefined,
+      };
+    }
+    return region;
+  });
 
   return buildPageRenderPlan({
     sourceId,
@@ -165,6 +172,7 @@ export function buildStudioPageRenderPlan(params: {
       maxFontSizePx: options.maxFontSizePx,
       captionFontSizePx: options.captionFontSizePx,
       allowSolidFill: options.allowSolidFill,
+      sfxPreference: resolvedSfxPreference,
     },
   });
 }
@@ -199,35 +207,16 @@ async function decodeDrawableImage(
   }
 }
 
-async function drawTransientPatch(
-  ctx: CanvasRenderingContext2D,
-  patch: { boundsPx: { x: number; y: number; width: number; height: number }; webpBase64: string },
-  clipRectPx?: { x: number; y: number; width: number; height: number },
-): Promise<void> {
-  const binary = globalThis.atob(patch.webpBase64);
+async function decodeTransientPatchImage(webpBase64: string): Promise<{
+  image: HTMLImageElement;
+  cleanup: () => void;
+}> {
+  const binary = globalThis.atob(webpBase64);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) {
     bytes[i] = binary.charCodeAt(i);
   }
-  const { image, cleanup } = await decodeDrawableImage(bytes, "image/webp");
-  try {
-    ctx.save();
-    if (clipRectPx) {
-      ctx.beginPath();
-      ctx.rect(clipRectPx.x, clipRectPx.y, clipRectPx.width, clipRectPx.height);
-      ctx.clip();
-    }
-    ctx.drawImage(
-      image,
-      patch.boundsPx.x,
-      patch.boundsPx.y,
-      patch.boundsPx.width,
-      patch.boundsPx.height,
-    );
-    ctx.restore();
-  } finally {
-    cleanup();
-  }
+  return await decodeDrawableImage(bytes, "image/webp");
 }
 
 export async function exportPageToBlob(params: {
@@ -235,6 +224,7 @@ export async function exportPageToBlob(params: {
   regions: readonly StudioExportRegionInput[];
   format: ExportImageFormat;
   showSfx?: boolean | undefined;
+  sfxPreference?: SfxPreference | undefined;
   expiredPatchPolicy?: ExpiredPatchPolicy | undefined;
   quality?: number | undefined;
   signal?: AbortSignal | undefined;
@@ -243,7 +233,8 @@ export async function exportPageToBlob(params: {
     entry,
     regions,
     format,
-    showSfx = true,
+    showSfx,
+    sfxPreference,
     expiredPatchPolicy = "caption-fallback",
     quality = 0.92,
     signal,
@@ -267,6 +258,7 @@ export async function exportPageToBlob(params: {
     regions,
     measurer,
     showSfx,
+    sfxPreference,
     options: { expiredPatchPolicy },
   });
 
@@ -275,6 +267,7 @@ export async function exportPageToBlob(params: {
   canvas.width = entry.width;
   canvas.height = entry.height;
 
+  const patchCleanups: Array<() => void> = [];
   try {
     if (signal?.aborted) {
       throw new DOMException("Export cancelled.", "AbortError");
@@ -286,13 +279,16 @@ export async function exportPageToBlob(params: {
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
 
+    const patchImages = new Map<string, CanvasImageSource>();
     for (const item of plan.items) {
       if (item.renderOverlay && item.transientPatch) {
-        await drawTransientPatch(ctx, item.transientPatch, item.clipRectPx);
+        const decoded = await decodeTransientPatchImage(item.transientPatch.webpBase64);
+        patchCleanups.push(decoded.cleanup);
+        patchImages.set(item.id, decoded.image);
       }
     }
 
-    renderPlanToCanvas(ctx, plan);
+    renderPlanToCanvas(ctx, plan, patchImages);
 
     const mime = format === "webp" ? "image/webp" : "image/png";
     const blob = await new Promise<Blob>((resolve, reject) => {
@@ -316,6 +312,9 @@ export async function exportPageToBlob(params: {
     const bytes = new Uint8Array(await blob.arrayBuffer());
     return { blob, bytes, plan };
   } finally {
+    for (const disposePatch of patchCleanups) {
+      disposePatch();
+    }
     cleanup();
     // Release canvas backing store immediately to bound memory during multi-page export
     canvas.width = 0;
@@ -337,6 +336,7 @@ export async function exportChapterToCbz(params: {
   }[];
   format: ExportImageFormat;
   showSfx?: boolean | undefined;
+  sfxPreference?: SfxPreference | undefined;
   expiredPatchPolicy?: ExpiredPatchPolicy | undefined;
   quality?: number | undefined;
   signal?: AbortSignal | undefined;
@@ -345,7 +345,8 @@ export async function exportChapterToCbz(params: {
   const {
     pages,
     format,
-    showSfx = true,
+    showSfx,
+    sfxPreference,
     expiredPatchPolicy = "caption-fallback",
     quality = 0.92,
     signal,
@@ -401,6 +402,7 @@ export async function exportChapterToCbz(params: {
           regions: page.regions,
           format,
           showSfx,
+          sfxPreference,
           expiredPatchPolicy,
           quality,
           signal,

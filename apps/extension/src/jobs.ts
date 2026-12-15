@@ -21,6 +21,7 @@ import type {
   SourceLanguage,
 } from "@manglify/shared/contracts";
 import {
+  ChapterContextManager,
   checkWorkerHealth,
   type PageJobProgress,
   type PageJobResult,
@@ -156,6 +157,7 @@ export class BackgroundOrchestrator {
   private readonly recentResults = new Map<string, PageJobResult>();
   private readonly transientSourcePixels = new Map<string, LocalPixelPayload>();
   private readonly activeEdits = new Map<string, Map<string, RegionEditState>>();
+  private readonly contextManager = new ChapterContextManager();
   private persistedJobs: SanitizedJobMetadata[] = [];
   private jobCounter = 1;
   private captureCounter = 1;
@@ -278,6 +280,10 @@ export class BackgroundOrchestrator {
     const nextGen = prevGen + 1;
     this.nextGenerationByTabFrame.set(key, nextGen);
 
+    const prevSession = this.sessions.get(key);
+    if (prevSession) {
+      this.contextManager.resetTab(`${prevSession.origin}:${tabId}:${frameId}`);
+    }
     await this.cancelTabJobs(tabId, frameId, "Re-activated tab session.");
 
     const origin = normalizeOrigin(options.origin);
@@ -361,7 +367,8 @@ export class BackgroundOrchestrator {
       await this.cancelTabJobs(tabId, undefined, "Tab navigated away.");
       for (const [key, session] of this.sessions.entries()) {
         if (session.tabId !== tabId) continue;
-        // Bump generation and invalidate old registrations on navigation
+        // Bump generation and invalidate old registrations and chapter context on navigation
+        this.contextManager.resetTab(`${session.origin}:${session.tabId}:${session.frameId}`);
         this.sessions.delete(key);
         this.registeredImages.delete(key);
       }
@@ -410,10 +417,10 @@ export class BackgroundOrchestrator {
   async onTabRemoved(tabId: number): Promise<void> {
     await this.cancelTabJobs(tabId, undefined, "Tab closed.");
     for (const [key, session] of this.sessions.entries()) {
-      if (session.tabId === tabId) {
-        this.sessions.delete(key);
-        this.registeredImages.delete(key);
-      }
+      if (session.tabId !== tabId) continue;
+      this.contextManager.resetTab(`${session.origin}:${session.tabId}:${session.frameId}`);
+      this.sessions.delete(key);
+      this.registeredImages.delete(key);
     }
     for (const genKey of [...this.nextGenerationByTabFrame.keys()]) {
       if (genKey.startsWith(`${tabId}:`)) {
@@ -785,6 +792,22 @@ export class BackgroundOrchestrator {
     }
     this.activeEdits.set(editMapKey, savedEdits);
 
+    const tabKeyStr = `${session.origin}:${params.tabId}:${params.frameId}`;
+    const regImages = this.registeredImages.get(sessKey);
+    const orderedIds = regImages ? [...regImages.keys()] : [params.imageId];
+    const pageIndex = Math.max(0, orderedIds.indexOf(params.imageId));
+    this.contextManager.setActiveScope({
+      chapterId: session.origin,
+      tabId: tabKeyStr,
+    });
+    const ctxWindow = this.contextManager.buildContextWindow({
+      chapterId: session.origin,
+      tabId: tabKeyStr,
+      targetPageIndex: pageIndex,
+      modelMaxInputTokens: primaryProvider?.maxInputTokens,
+    });
+    const defaultGlossary = this.registry.getGlossaries()[0];
+
     const sourceInput: PageSourceInput = {
       sourceId: params.imageId,
       generation: params.generation,
@@ -793,6 +816,8 @@ export class BackgroundOrchestrator {
       imageBytes: pixels.bytes,
       mimeType: pixels.mimeType,
       edits: savedEdits,
+      context: ctxWindow.entries,
+      ...(defaultGlossary ? { glossary: defaultGlossary } : {}),
       ...(params.cropBoundsInSource
         ? {
             selectedCrop: {
@@ -890,6 +915,46 @@ export class BackgroundOrchestrator {
       }
 
       this.recentResults.set(editMapKey, result);
+      if (result.status === "completed") {
+        this.contextManager.acceptPage({
+          chapterId: session.origin,
+          tabId: tabKeyStr,
+          pageIndex,
+          translationKey: result.translationKey,
+          contextPageIndicesUsed: ctxWindow.includedPageIndices,
+          lines: result.regions
+            .filter((r) => r.status === "translated" && r.translatedText)
+            .map((r) => ({
+              id: r.id,
+              sourceText: r.effectiveSourceText,
+              translatedText: r.translatedText ?? "",
+              manualOverride: r.manualEditRevision !== undefined,
+            })),
+        });
+        await this.registry.recordReadingHistory({
+          seriesId: session.origin,
+          chapterLabel: `chapter-${params.frameId}`,
+          pageIndex,
+        });
+      }
+      if (result.metrics) {
+        await this.registry.recordChapterMetricSample({
+          chapterId: session.origin,
+          decodeMs: 0,
+          ocrMs: result.metrics.ocrMs,
+          translateMs: result.metrics.translateMs,
+          renderMs: 0,
+          inputTokens: result.metrics.tokens.input,
+          outputTokens: result.metrics.tokens.output,
+          retries: result.metrics.retries,
+          providerAcceptedCalls:
+            result.translationFromCache || result.status !== "completed" ? 0 : 1,
+          cancelledOrSkippedJobs:
+            result.status === "cancelled" || result.status === "stale" ? 1 : 0,
+          ocrCacheHit: result.ocrFromCache,
+          translationCacheHit: result.translationFromCache,
+        });
+      }
       await this.upsertJobMetadata({
         jobId,
         tabId: params.tabId,
@@ -913,7 +978,9 @@ export class BackgroundOrchestrator {
     }
   }
 
-  async clearData(target: "cache" | "history" | "edits" | "credentials" | "all"): Promise<void> {
+  async clearData(
+    target: "cache" | "history" | "edits" | "metrics" | "credentials" | "all",
+  ): Promise<void> {
     if (target === "cache" || target === "all") {
       await this.cacheStore.clear("ocr");
       await this.cacheStore.clear("translation");
@@ -921,11 +988,16 @@ export class BackgroundOrchestrator {
     if (target === "history" || target === "all") {
       this.persistedJobs = [];
       this.recentResults.clear();
+      this.contextManager.resetAll();
       await this.browserApi.storage.remove(STORAGE_JOBS_KEY);
+      await this.registry.clearReadingHistory();
     }
     if (target === "edits" || target === "all") {
       this.activeEdits.clear();
       await this.cacheStore.clear("edits");
+    }
+    if (target === "metrics" || target === "all") {
+      await this.registry.clearChapterMetrics();
     }
     if (target === "credentials" || target === "all") {
       await this.registry.clearCredentials();
@@ -1577,9 +1649,95 @@ export class BackgroundOrchestrator {
         return { ok: true, kind: "data", data: this.registry.exportSanitizedSettings() };
       }
 
+      case "ui:reviewImportSettings": {
+        const review = this.registry.reviewTransferImport(msg.rawJson);
+        return { ok: true, kind: "transferReview", review };
+      }
+
+      case "ui:confirmImportSettings": {
+        const review = this.registry.reviewTransferImport(msg.rawJson);
+        await this.registry.applyReviewedTransfer(review, msg.confirmed);
+        return { ok: true, kind: "ack" };
+      }
+
       case "ui:importSettings": {
         await this.registry.importSanitizedSettings(msg.rawJson);
         return { ok: true, kind: "ack" };
+      }
+
+      case "ui:getGlossaries": {
+        return {
+          ok: true,
+          kind: "glossariesData",
+          glossaries: this.registry.getGlossaries(),
+          suggestions: this.registry.getPendingSuggestions(),
+        };
+      }
+
+      case "ui:saveGlossary": {
+        const glossaries = await this.registry.saveGlossary(msg.glossary);
+        return {
+          ok: true,
+          kind: "glossariesData",
+          glossaries,
+          suggestions: this.registry.getPendingSuggestions(),
+        };
+      }
+
+      case "ui:deleteGlossary": {
+        const glossaries = await this.registry.deleteGlossary(msg.seriesId);
+        return {
+          ok: true,
+          kind: "glossariesData",
+          glossaries,
+          suggestions: this.registry.getPendingSuggestions(),
+        };
+      }
+
+      case "ui:extractNameSuggestions": {
+        const suggestions = this.registry.extractLocalNameSuggestions(msg.seriesId, msg.lines);
+        return {
+          ok: true,
+          kind: "glossariesData",
+          glossaries: this.registry.getGlossaries(),
+          suggestions,
+        };
+      }
+
+      case "ui:reviewNameSuggestion": {
+        const res = await this.registry.reviewNameSuggestion(
+          msg.suggestionId,
+          msg.decision,
+          msg.editedTarget,
+        );
+        return {
+          ok: true,
+          kind: "glossariesData",
+          glossaries: res.glossaries,
+          suggestions: res.suggestions,
+        };
+      }
+
+      case "ui:setHistoryEnabled": {
+        const enabled = await this.registry.setHistoryEnabled(msg.enabled);
+        return {
+          ok: true,
+          kind: "telemetryData",
+          historyEnabled: enabled,
+          history: this.registry.getReadingHistory(),
+          metrics: this.registry.getChapterMetrics(),
+        };
+      }
+
+      case "ui:getReadingHistory":
+      case "ui:getChapterMetrics": {
+        return {
+          ok: true,
+          kind: "telemetryData",
+          historyEnabled: this.registry.getHistoryEnabled(),
+          history: this.registry.getReadingHistory(),
+          metrics: this.registry.getChapterMetrics(),
+        };
       }
     }
   }

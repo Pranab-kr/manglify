@@ -12,6 +12,7 @@ import {
   resolveProviderUrls,
   type TestConnectionResult,
 } from "@manglify/shared/ai";
+import type { SfxPreference } from "@manglify/shared/layout";
 import { useEffect, useMemo, useState } from "react";
 import {
   type BlockedConnectionDiagnosis,
@@ -28,6 +29,7 @@ export default function SettingsPage() {
     updateQualityPreset,
     updatePrompt,
     updateCacheEnabled,
+    updateSfxPreference,
     updateWorkerSettings,
     setWorkerConsent,
     setWorkerToken,
@@ -262,6 +264,29 @@ export default function SettingsPage() {
               <div className="mt-1 text-[11px] text-slate-400">{desc}</div>
             </button>
           ))}
+        </div>
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 pt-3">
+          <div>
+            <div className="font-semibold text-slate-200">Sound Effects (SFX) Default</div>
+            <div className="text-[11px] text-slate-400">
+              Preserve leaves original SFX art untouched; Caption places adjacent translations;
+              Clean &amp; Replace uses verified fill or transient patches with safe fallback.
+            </div>
+          </div>
+          <select
+            data-testid="settings-sfx-preference"
+            value={settings.sfxPreference}
+            onChange={(ev) => {
+              const pref = ev.target.value as SfxPreference;
+              void updateSfxPreference(pref);
+              setStatusMsg(`SFX preference set to "${pref}".`);
+            }}
+            className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100"
+          >
+            <option value="preserve">Preserve art (default)</option>
+            <option value="caption">Caption</option>
+            <option value="clean-and-replace">Clean &amp; Replace</option>
+          </select>
         </div>
       </section>
 

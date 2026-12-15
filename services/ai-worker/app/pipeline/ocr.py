@@ -19,7 +19,7 @@ from PIL import Image
 
 from app.pipeline import InferenceCancelledError
 from app.pipeline.association import GroupedRegion, group_detections, normalize_pixel_box
-from app.pipeline.cleaner import compute_bubble_cleaning
+from app.pipeline.cleaner import compute_bubble_cleaning, generate_cropped_inpaint_patch
 from app.pipeline.detector import RapidOcrDetector, detect_text_regions
 from app.pipeline.segmenter import detect_panels
 from app.prepare import MissingWeightsError, verify_prepared_weights
@@ -515,9 +515,15 @@ class OcrPipeline:
         weights_dir: Path = DEFAULT_WEIGHTS_DIR,
         registry_path: Path | None = None,
         simulate_cuda_unavailable: bool = False,
+        enable_inpainting: bool = False,
+        inpaint_min_free_memory_mb: int = 256,
+        inpaint_max_patch_dim: int = 1600,
     ) -> None:
         verify_prepared_weights(weights_dir, registry_path)
         self.weights_dir = weights_dir
+        self.enable_inpainting = enable_inpainting
+        self.inpaint_min_free_memory_mb = inpaint_min_free_memory_mb
+        self.inpaint_max_patch_dim = inpaint_max_patch_dim
         self.accel = resolve_execution_providers(
             device, simulate_cuda_unavailable=simulate_cuda_unavailable
         )
@@ -538,6 +544,10 @@ class OcrPipeline:
                 self._init_sessions(use_cuda=False)
             else:
                 raise
+
+    def inpainting_enabled(self) -> bool:
+        """Report whether opt-in cropped inpainting is enabled on this pipeline instance."""
+        return bool(getattr(self, "enable_inpainting", False))
 
     def _init_sessions(self, *, use_cuda: bool) -> None:
         providers = self.accel.providers if use_cuda else ["CPUExecutionProvider"]
@@ -651,6 +661,7 @@ class OcrPipeline:
             detected_lang = resolve_auto_language(probes)
 
         bubbles: list[dict[str, Any]] = []
+        patches: list[dict[str, Any]] = []
         for idx, grp in enumerate(groups):
             if cancel_event is not None and cancel_event.is_set():
                 raise InferenceCancelledError("Inference cancelled during OCR recognition")
@@ -676,9 +687,10 @@ class OcrPipeline:
                 continue
 
             b_num = len(bubbles) + 1
+            bubble_id = f"b{b_num}"
             clean_hint = compute_bubble_cleaning(grp, options.cleaning)
             bubble_payload: dict[str, Any] = {
-                "id": f"b{b_num}",
+                "id": bubble_id,
                 "textBox": normalize_pixel_box(grp.text_box, img_w, img_h),
                 "groupId": f"g{b_num}",
                 "kind": _classify_bubble_kind(grp, source_text),
@@ -696,8 +708,26 @@ class OcrPipeline:
                 bubble_payload["fillHex"] = clean_hint.fill_hex
             bubbles.append(bubble_payload)
 
+            if getattr(self, "enable_inpainting", False) and options.cleaning == "inpaint":
+                patch_result = generate_cropped_inpaint_patch(
+                    rgb,
+                    grp,
+                    bubble_id=bubble_id,
+                    min_free_memory_mb=getattr(self, "inpaint_min_free_memory_mb", 256),
+                    max_patch_dim=getattr(self, "inpaint_max_patch_dim", 1600),
+                    cancel_event=cancel_event,
+                )
+                if patch_result is not None:
+                    patches.append(
+                        {
+                            "id": patch_result.id,
+                            "bounds": patch_result.bounds,
+                            "webpBase64": patch_result.webp_base64,
+                        }
+                    )
+
         return {
             "detectedLanguage": detected_lang,
             "bubbles": bubbles,
-            "patches": [],
+            "patches": patches,
         }

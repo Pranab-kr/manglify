@@ -92,12 +92,18 @@ export interface PageRenderPlan {
   items: RenderPlanOverlayItem[];
 }
 
+export type SfxPreference = "preserve" | "caption" | "clean-and-replace";
+
+export const DEFAULT_SFX_PREFERENCE: SfxPreference = "preserve";
+
 export interface BuildPageRenderPlanOptions {
   fontFamily?: string | undefined;
   minFontSizePx?: number | undefined;
   maxFontSizePx?: number | undefined;
   captionFontSizePx?: number | undefined;
   allowSolidFill?: boolean | undefined;
+  sfxPreference?: SfxPreference | undefined;
+  sfxCleanFallback?: "caption" | "preserve" | undefined;
 }
 
 export interface BuildPageRenderPlanInput {
@@ -264,6 +270,8 @@ export function buildPageRenderPlan(input: BuildPageRenderPlanInput): PageRender
   const { sourceId, generation, sourceSize, contentRect, regions, measurer } = input;
   const options = input.options ?? {};
   const allowSolidFill = options.allowSolidFill ?? true;
+  const sfxPreference = options.sfxPreference ?? DEFAULT_SFX_PREFERENCE;
+  const sfxCleanFallback = options.sfxCleanFallback ?? "caption";
   const metricsSource: "canvas" | "fallback" =
     measurer.metricsSource ?? (measurer.isFontLoaded ? "canvas" : "fallback");
 
@@ -281,7 +289,26 @@ export function buildPageRenderPlan(input: BuildPageRenderPlanInput): PageRender
       typeof region.translatedText === "string" &&
       region.translatedText.trim().length > 0;
 
-    if (!hasConfirmedTranslation) {
+    const isSfx = region.kind === "sfx";
+    const sfxPatch =
+      typeof region.transientPatch?.webpBase64 === "string" &&
+      region.transientPatch.webpBase64.length > 0
+        ? region.transientPatch
+        : undefined;
+    const sfxHasVerifiedSolid =
+      allowSolidFill &&
+      region.innerBox !== undefined &&
+      (region.typography?.fillHex ?? region.fillHex ?? region.seamClip?.continuousFillHex) != null;
+
+    if (
+      !hasConfirmedTranslation ||
+      (isSfx && sfxPreference === "preserve") ||
+      (isSfx &&
+        sfxPreference === "clean-and-replace" &&
+        !sfxPatch &&
+        !sfxHasVerifiedSolid &&
+        sfxCleanFallback === "preserve")
+    ) {
       return {
         id: region.id,
         ...(region.workerRegionId !== undefined ? { workerRegionId: region.workerRegionId } : {}),
@@ -315,6 +342,24 @@ export function buildPageRenderPlan(input: BuildPageRenderPlanInput): PageRender
 
     const typography = region.typography;
     const translatedText = region.translatedText ?? "";
+    const forceCaptionSfx =
+      isSfx &&
+      (sfxPreference === "caption" ||
+        (sfxPreference === "clean-and-replace" && !sfxPatch && !sfxHasVerifiedSolid));
+    const effectiveRegion: RenderPlanRegionInput = forceCaptionSfx
+      ? {
+          ...region,
+          innerBox: undefined,
+          fillHex: undefined,
+          transientPatch: undefined,
+          typography: typography ? { ...typography, fillHex: undefined } : undefined,
+        }
+      : isSfx && sfxPreference === "clean-and-replace" && sfxPatch && !region.innerBox
+        ? {
+            ...region,
+            innerBox: sfxPatch.bounds,
+          }
+        : region;
 
     let fit: FittedTextLayout;
     let boxPx: PixelBox;
@@ -323,10 +368,10 @@ export function buildPageRenderPlan(input: BuildPageRenderPlanInput): PageRender
     let lineHeightPx: number;
     let clipRectPx: PixelBox | undefined;
 
-    if (region.seamClip?.continuousSourceSize) {
+    if (effectiveRegion.seamClip?.continuousSourceSize) {
       const continuous = buildContinuousSeamItemGeometry(
-        region,
-        region.seamClip,
+        effectiveRegion,
+        effectiveRegion.seamClip,
         sourceSize,
         contentRect,
         measurer,
@@ -339,9 +384,9 @@ export function buildPageRenderPlan(input: BuildPageRenderPlanInput): PageRender
       fontSizePx = continuous.fontSizePx;
       lineHeightPx = continuous.lineHeightPx;
     } else {
-      const srcTextBox = mapNormalizedToPixelRect(region.textBox, sourceRect);
-      const srcInnerBox = region.innerBox
-        ? mapNormalizedToPixelRect(region.innerBox, sourceRect)
+      const srcTextBox = mapNormalizedToPixelRect(effectiveRegion.textBox, sourceRect);
+      const srcInnerBox = effectiveRegion.innerBox
+        ? mapNormalizedToPixelRect(effectiveRegion.innerBox, sourceRect)
         : undefined;
 
       fit = fitTextToRegion(translatedText, srcTextBox, srcInnerBox, sourceRect, measurer, {
@@ -358,8 +403,8 @@ export function buildPageRenderPlan(input: BuildPageRenderPlanInput): PageRender
       fontSizePx = fit.fontSizePx * contentRect.scale;
       lineHeightPx = fit.lineHeightPx * contentRect.scale;
 
-      if (region.seamClip) {
-        const clip = region.seamClip.stripClipBox;
+      if (effectiveRegion.seamClip) {
+        const clip = effectiveRegion.seamClip.stripClipBox;
         clipRectPx = {
           x: boxPx.x + clip.x * boxPx.width,
           y: boxPx.y + clip.y * boxPx.height,
@@ -369,25 +414,36 @@ export function buildPageRenderPlan(input: BuildPageRenderPlanInput): PageRender
       }
     }
 
+    const transientPatch =
+      !forceCaptionSfx && effectiveRegion.transientPatch
+        ? {
+            boundsPx: mapNormalizedToPixelRect(effectiveRegion.transientPatch.bounds, contentRect),
+            webpBase64: effectiveRegion.transientPatch.webpBase64,
+          }
+        : undefined;
+
+    const useTransientClean =
+      isSfx && sfxPreference === "clean-and-replace" && transientPatch !== undefined;
     const resolvedFillHex =
-      fit.mode === "bubble" && allowSolidFill
-        ? (typography?.fillHex ?? region.fillHex ?? region.seamClip?.continuousFillHex ?? null)
+      !forceCaptionSfx && !useTransientClean && fit.mode === "bubble" && allowSolidFill
+        ? (effectiveRegion.typography?.fillHex ??
+          effectiveRegion.fillHex ??
+          effectiveRegion.seamClip?.continuousFillHex ??
+          null)
         : null;
-    const effectiveMode: "bubble" | "caption" =
-      fit.mode === "bubble" && resolvedFillHex !== null ? "bubble" : "caption";
+    const effectiveMode: "bubble" | "caption" = useTransientClean
+      ? "bubble"
+      : fit.mode === "bubble" && resolvedFillHex !== null
+        ? "bubble"
+        : "caption";
 
     const inkHex =
       typography?.colorHex ??
-      (effectiveMode === "bubble" && resolvedFillHex !== null
-        ? computeContrastingInkHex(resolvedFillHex)
-        : "#F8FAFC");
-
-    const transientPatch = region.transientPatch
-      ? {
-          boundsPx: mapNormalizedToPixelRect(region.transientPatch.bounds, contentRect),
-          webpBase64: region.transientPatch.webpBase64,
-        }
-      : undefined;
+      (useTransientClean
+        ? computeContrastingInkHex(effectiveRegion.fillHex ?? "#FFFFFF")
+        : effectiveMode === "bubble" && resolvedFillHex !== null
+          ? computeContrastingInkHex(resolvedFillHex)
+          : "#F8FAFC");
 
     return {
       id: region.id,
@@ -432,7 +488,11 @@ export function buildPageRenderPlan(input: BuildPageRenderPlanInput): PageRender
   };
 }
 
-export function renderPlanToCanvas(ctx: CanvasRenderingContext2D, plan: PageRenderPlan): void {
+export function renderPlanToCanvas(
+  ctx: CanvasRenderingContext2D,
+  plan: PageRenderPlan,
+  patchImages?: ReadonlyMap<string, CanvasImageSource>,
+): void {
   for (const item of plan.items) {
     if (!item.renderOverlay || item.lines.length === 0) {
       continue;
@@ -445,7 +505,17 @@ export function renderPlanToCanvas(ctx: CanvasRenderingContext2D, plan: PageRend
       ctx.clip();
     }
 
-    if (item.mode === "bubble" && item.fillHex) {
+    const decodedPatch = item.transientPatch ? patchImages?.get(item.id) : undefined;
+    let drawInkHex = item.inkHex;
+    if (decodedPatch && item.transientPatch) {
+      ctx.drawImage(
+        decodedPatch,
+        item.transientPatch.boundsPx.x,
+        item.transientPatch.boundsPx.y,
+        item.transientPatch.boundsPx.width,
+        item.transientPatch.boundsPx.height,
+      );
+    } else if (item.mode === "bubble" && item.fillHex) {
       ctx.fillStyle = item.fillHex;
       ctx.fillRect(item.boxPx.x, item.boxPx.y, item.boxPx.width, item.boxPx.height);
     } else {
@@ -458,9 +528,13 @@ export function renderPlanToCanvas(ctx: CanvasRenderingContext2D, plan: PageRend
         ctx.rect(item.boxPx.x, item.boxPx.y, item.boxPx.width, item.boxPx.height);
       }
       ctx.fill();
+      // When falling back to a dark caption box (e.g. patch unavailable), keep text legible.
+      if (item.mode === "bubble" && !item.fillHex) {
+        drawInkHex = "#F8FAFC";
+      }
     }
 
-    ctx.fillStyle = item.inkHex;
+    ctx.fillStyle = drawInkHex;
     ctx.font = `600 ${item.fontSizePx}px ${item.fontFamily}`;
     ctx.textBaseline = "top";
     ctx.textAlign = item.align;

@@ -361,6 +361,11 @@ test.describe("Manglify Phase 5 Web Reader and Studio E2E", () => {
       const b1 = page.locator('[data-region-id$="::b1"]');
       const b2 = page.locator('[data-region-id$="::b2"]');
       await expect(b1).toContainText("First bubble line");
+      // Default SFX preference ("preserve") leaves original SFX artwork untouched
+      await expect(b2).toHaveAttribute("data-mode", "none");
+
+      await page.getByTestId("sfx-preference").selectOption("caption");
+      await expect(b2).toHaveAttribute("data-mode", "caption");
       await expect(b2).toContainText("KRAAK!");
 
       // Zero-network compare toggle and hold-to-compare
@@ -376,10 +381,11 @@ test.describe("Manglify Phase 5 Web Reader and Studio E2E", () => {
       await page.getByTestId("hold-compare").dispatchEvent("pointerup");
       await expect(page.getByTestId("overlay-layer-0")).toHaveAttribute("data-comparing", "false");
 
-      await page.getByTestId("sfx-toggle").uncheck();
-      await expect(b2).toHaveCount(0);
-      await page.getByTestId("sfx-toggle").check();
-      await expect(b2).toHaveCount(1);
+      await page.getByTestId("sfx-preference").selectOption("preserve");
+      await expect(b2).toHaveAttribute("data-mode", "none");
+      await page.getByTestId("sfx-preference").selectOption("clean-and-replace");
+      await expect(b2).toHaveAttribute("data-mode", "bubble");
+      await expect(b2).toContainText("KRAAK!");
       expect(mocks.getOcrCalls()).toBe(ocrBeforeCompare);
       expect(mocks.getLlmCalls()).toBe(llmBeforeCompare);
 

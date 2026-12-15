@@ -1,5 +1,9 @@
 import type { SeriesGlossary, SeriesGlossaryTerm } from "@manglify/shared/contracts";
-import type { PageRegionResult } from "@manglify/shared/pipeline";
+import {
+  extractLocalNameSuggestions,
+  type PageRegionResult,
+  requestModelAssistedNameSuggestions,
+} from "@manglify/shared/pipeline";
 import type { ProposedGlossaryTerm, WebGlossary, WebGlossaryTerm } from "./web-db";
 
 export function createDefaultWebGlossary(
@@ -96,18 +100,37 @@ export function proposeTermsFromRegions(
   regions: readonly PageRegionResult[],
   glossary: WebGlossary,
 ): ProposedGlossaryTerm[] {
-  const knownSources = new Set<string>();
-  for (const term of glossary.terms) {
+  const sharedGlossary = toSharedSeriesGlossary(glossary);
+  const rejectedSources = new Set<string>(glossary.proposedTerms.map((prop) => prop.source));
+  const localSuggestions = extractLocalNameSuggestions(
+    regions.map((r) => ({
+      sourceText: r.effectiveSourceText,
+      translatedText: r.translatedText,
+    })),
+    sharedGlossary,
+    {
+      existingRejectedSources: rejectedSources,
+    },
+  );
+
+  const knownSources = new Set<string>(rejectedSources);
+  for (const term of sharedGlossary.terms) {
     knownSources.add(term.source);
-    for (const alias of term.aliases) {
-      knownSources.add(alias);
-    }
-  }
-  for (const prop of glossary.proposedTerms) {
-    knownSources.add(prop.source);
   }
 
-  const proposals: ProposedGlossaryTerm[] = [];
+  const proposals: ProposedGlossaryTerm[] = localSuggestions.map((sug) => {
+    knownSources.add(sug.source);
+    return {
+      id: sug.id,
+      source: sug.source,
+      target: sug.suggestedTarget,
+      sourcePageId: regions[0]?.sourceId ?? "",
+      notes: sug.reason,
+      status: "pending",
+    };
+  });
+
+  // Also preserve short standalone dialogue/SFX candidate coverage from existing flow.
   for (const reg of regions) {
     const candidate = reg.effectiveSourceText.trim();
     if (candidate.length === 0 || candidate.length > 24 || knownSources.has(candidate)) {
@@ -124,4 +147,46 @@ export function proposeTermsFromRegions(
     });
   }
   return proposals;
+}
+
+export async function proposeModelAssistedTerms(params: {
+  regions: readonly PageRegionResult[];
+  glossary: WebGlossary;
+  explicitModelConsent: boolean;
+  isLocalOnlySession: boolean;
+  isRemoteModel?: boolean;
+  invokeModel: (signal?: AbortSignal) => Promise<
+    readonly {
+      source: string;
+      suggestedTarget: string;
+      reason?: string | undefined;
+    }[]
+  >;
+  signal?: AbortSignal;
+}): Promise<{ ok: boolean; reason?: string | undefined; proposals: ProposedGlossaryTerm[] }> {
+  const sharedGlossary = toSharedSeriesGlossary(params.glossary);
+  const res = await requestModelAssistedNameSuggestions({
+    lines: params.regions.map((r) => ({
+      sourceText: r.effectiveSourceText,
+      translatedText: r.translatedText,
+    })),
+    existingGlossary: sharedGlossary,
+    explicitModelConsent: params.explicitModelConsent,
+    isLocalOnlySession: params.isLocalOnlySession,
+    isRemoteModel: params.isRemoteModel,
+    invokeModel: params.invokeModel,
+    signal: params.signal,
+  });
+  return {
+    ok: res.ok,
+    reason: res.reason,
+    proposals: res.suggestions.map((sug) => ({
+      id: sug.id,
+      source: sug.source,
+      target: sug.suggestedTarget,
+      sourcePageId: params.regions[0]?.sourceId ?? "",
+      notes: sug.reason,
+      status: "pending",
+    })),
+  };
 }

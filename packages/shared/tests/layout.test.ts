@@ -3,7 +3,9 @@ import {
   buildPageRenderPlan,
   computeContainedContentRect,
   createFallbackTextMeasurer,
+  DEFAULT_SFX_PREFERENCE,
   fitTextToRegion,
+  renderPlanToCanvas,
   type TextMeasurer,
 } from "../src/layout/index.js";
 
@@ -55,6 +57,7 @@ describe("Text fitting and shared PageRenderPlan", () => {
       sourceSize: { width: 900, height: 1100 },
       contentRect: computeContainedContentRect(900, 1100, 900, 1100),
       measurer,
+      options: { sfxPreference: "caption" },
       regions: [
         {
           id: "art-scene::b1",
@@ -227,5 +230,170 @@ describe("Text fitting and shared PageRenderPlan", () => {
     expect(failedItem?.preserveOriginal).toBe(true);
     expect(failedItem?.mode).toBe("none");
     expect(failedItem?.fillHex).toBeNull();
+  });
+
+  it("supports three-way SFX preference defaulting to preserve, non-destructive caption, and clean-and-replace with safe fallback", () => {
+    expect(DEFAULT_SFX_PREFERENCE).toBe("preserve");
+
+    const measurer = createTestMeasurer(true);
+    const contentRect = computeContainedContentRect(800, 1000, 800, 1000);
+    const boxedSfxRegion = {
+      id: "page::sfx-1",
+      workerRegionId: "sfx-1",
+      kind: "sfx" as const,
+      vertical: false,
+      textBox: { x: 0.2, y: 0.2, width: 0.25, height: 0.1 },
+      innerBox: { x: 0.2, y: 0.2, width: 0.25, height: 0.1 },
+      fillHex: "#FFFFFF",
+      sourceText: "バン！",
+      translatedText: "BANG!",
+      status: "translated" as const,
+      orderIndex: 0,
+    };
+    const bareSfxRegion = {
+      id: "page::sfx-2",
+      workerRegionId: "sfx-2",
+      kind: "sfx" as const,
+      vertical: false,
+      textBox: { x: 0.5, y: 0.5, width: 0.25, height: 0.1 },
+      sourceText: "ゴゴゴ",
+      translatedText: "MENACING!",
+      status: "translated" as const,
+      orderIndex: 1,
+    };
+
+    // Default ("preserve"): keeps original SFX artwork untouched
+    const defaultPlan = buildPageRenderPlan({
+      sourceId: "sfx-page",
+      generation: 1,
+      sourceSize: { width: 800, height: 1000 },
+      contentRect,
+      measurer,
+      regions: [boxedSfxRegion],
+    });
+    expect(defaultPlan.items[0]).toMatchObject({
+      renderOverlay: false,
+      preserveOriginal: true,
+      mode: "none",
+    });
+
+    // "caption": non-destructive adjacent caption without solid fill or inpaint patch over art
+    const captionPlan = buildPageRenderPlan({
+      sourceId: "sfx-page",
+      generation: 1,
+      sourceSize: { width: 800, height: 1000 },
+      contentRect,
+      measurer,
+      options: { sfxPreference: "caption" },
+      regions: [
+        {
+          ...boxedSfxRegion,
+          transientPatch: {
+            id: "sfx-1",
+            bounds: { x: 0.18, y: 0.18, width: 0.29, height: 0.14 },
+            webpBase64: "UklGRh4AAABXRUJQVlA4",
+          },
+        },
+      ],
+    });
+    expect(captionPlan.items[0]).toMatchObject({
+      renderOverlay: true,
+      preserveOriginal: false,
+      mode: "caption",
+      fillHex: null,
+    });
+    expect(captionPlan.items[0]?.transientPatch).toBeUndefined();
+
+    // "clean-and-replace": uses bubble fill OR transient patch when available, falling back to caption when unavailable
+    const cleanPlan = buildPageRenderPlan({
+      sourceId: "sfx-page",
+      generation: 1,
+      sourceSize: { width: 800, height: 1000 },
+      contentRect,
+      measurer,
+      options: { sfxPreference: "clean-and-replace" },
+      regions: [
+        boxedSfxRegion,
+        bareSfxRegion,
+        {
+          ...bareSfxRegion,
+          id: "page::sfx-3",
+          workerRegionId: "sfx-3",
+          orderIndex: 2,
+          transientPatch: {
+            id: "sfx-3",
+            bounds: { x: 0.48, y: 0.48, width: 0.29, height: 0.14 },
+            webpBase64: "UklGRh4AAABXRUJQVlA4",
+          },
+        },
+      ],
+    });
+    expect(cleanPlan.items[0]).toMatchObject({
+      renderOverlay: true,
+      mode: "bubble",
+      fillHex: "#FFFFFF",
+    });
+    expect(cleanPlan.items[1]).toMatchObject({
+      renderOverlay: true,
+      mode: "caption",
+      fillHex: null,
+    });
+    expect(cleanPlan.items[2]).toMatchObject({
+      renderOverlay: true,
+      mode: "bubble",
+      fillHex: null,
+    });
+    expect(cleanPlan.items[2]?.transientPatch?.webpBase64).toBe("UklGRh4AAABXRUJQVlA4");
+
+    // Canvas export with decoded patchImages draws the patch without painting a dark caption over it,
+    // and without patchImages falls back to light ink so text remains legible on the dark caption box.
+    const drawImageCalls: unknown[][] = [];
+    const fillRectCalls: unknown[][] = [];
+    const fillCalls: string[] = [];
+    const textFills: Array<{ fillStyle: string; text: string }> = [];
+    const fakeCtxObj = {
+      fillStyle: "",
+      font: "",
+      textBaseline: "top",
+      textAlign: "center",
+      save() {},
+      restore() {},
+      beginPath() {},
+      rect() {},
+      clip() {},
+      drawImage(...args: unknown[]) {
+        drawImageCalls.push(args);
+      },
+      fillRect(...args: unknown[]) {
+        fillRectCalls.push(args);
+      },
+      fill() {
+        fillCalls.push(fakeCtxObj.fillStyle);
+      },
+      fillText(text: string) {
+        textFills.push({ fillStyle: fakeCtxObj.fillStyle, text });
+      },
+    };
+    const fakeCtx = fakeCtxObj as unknown as CanvasRenderingContext2D;
+
+    const patchOnlyPlan = {
+      ...cleanPlan,
+      items: cleanPlan.items.slice(2, 3),
+    };
+    const fakePatchImage = {} as CanvasImageSource;
+    renderPlanToCanvas(fakeCtx, patchOnlyPlan, new Map([["page::sfx-3", fakePatchImage]]));
+    expect(drawImageCalls).toHaveLength(1);
+    expect(fillCalls).toHaveLength(0);
+    expect(fillRectCalls).toHaveLength(0);
+    expect(textFills[0]?.fillStyle).toBe("#111111");
+
+    // Without patchImages, fallback caption draws dark background with contrasting light ink
+    drawImageCalls.length = 0;
+    fillCalls.length = 0;
+    textFills.length = 0;
+    renderPlanToCanvas(fakeCtx, patchOnlyPlan);
+    expect(drawImageCalls).toHaveLength(0);
+    expect(fillCalls).toEqual(["rgba(15, 23, 42, 0.88)"]);
+    expect(textFills[0]?.fillStyle).toBe("#F8FAFC");
   });
 });

@@ -11,7 +11,8 @@
     "typecheck": "turbo run typecheck",
     "lint": "biome check .",
     "test": "turbo run test",
-    "build": "turbo run build"
+    "build": "turbo run build",
+    "benchmark": "pnpm --filter @manglify/shared exec tsx ../../scripts/benchmark/run.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.11",

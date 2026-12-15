@@ -259,6 +259,9 @@ class _DefaultLazyPipeline:
         except Exception:
             return "cpu"
 
+    def inpainting_enabled(self) -> bool:
+        return bool(self._settings.enable_inpainting)
+
     def _ensure_loaded(self) -> Any:
         if self._inner is not None:
             return self._inner
@@ -280,6 +283,9 @@ class _DefaultLazyPipeline:
                 weights_dir=self._settings.weights_dir,
                 registry_path=self._settings.resolved_registry_path,
                 simulate_cuda_unavailable=self._settings.simulate_cuda_unavailable,
+                enable_inpainting=self._settings.enable_inpainting,
+                inpaint_min_free_memory_mb=self._settings.inpaint_min_free_memory_mb,
+                inpaint_max_patch_dim=self._settings.inpaint_max_patch_dim,
             )
             return self._inner
 
@@ -365,12 +371,17 @@ def create_app(
             if hasattr(resolved_pipeline, "resolved_device")
             else ("cpu" if cfg.device == "cpu" else cfg.device)
         )
+        inpainting_ready = (
+            bool(resolved_pipeline.inpainting_enabled())
+            if hasattr(resolved_pipeline, "inpainting_enabled")
+            else bool(cfg.enable_inpainting)
+        )
         payload = WorkerHealthResponse(
             version=CONTRACT_VERSION,
             device=device_label,
             languages=["ja", "ko", "zh"],
             pipelineVersion=cfg.pipeline_version,
-            inpainting=False,
+            inpainting=inpainting_ready,
             limits=WorkerLimits(
                 maxBytes=cfg.max_bytes,
                 maxPixels=cfg.max_pixels,

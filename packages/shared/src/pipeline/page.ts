@@ -147,6 +147,19 @@ export interface PageRegionResult {
   transientPatch?: TemporaryPatch | undefined;
 }
 
+export interface PageJobTelemetry {
+  ocrMs: number;
+  translateMs: number;
+  retries: number;
+  tokens: {
+    input: number;
+    output: number;
+    total: number;
+  };
+  switchedToFallback: boolean;
+  fallbackBlockedReason?: string | undefined;
+}
+
 export interface PageJobResult {
   status: "completed" | "failed" | "cancelled" | "stale";
   stale: boolean;
@@ -160,6 +173,7 @@ export interface PageJobResult {
   regions: PageRegionResult[];
   originalPreserved: boolean;
   progress: PageJobProgress;
+  metrics?: PageJobTelemetry | undefined;
   error?:
     | {
         stage: "policy" | "ocr" | "translation";
@@ -661,6 +675,14 @@ export async function translateSource(
 
   // 2. Check OCR cache independently
   emitProgress({ stage: "recognizing" });
+  const ocrStartedAt = performance.now();
+  let ocrMs = 0;
+  let translateMs = 0;
+  let retries = 0;
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let switchedToFallback = false;
+  let fallbackBlockedReason: string | undefined;
   let ocrRecord: OcrRecord | null = null;
   let ocrFromCache = false;
   const transientPatchesByWorkerId = new Map<string, TemporaryPatch>();
@@ -669,6 +691,7 @@ export async function translateSource(
   if (cachedOcr) {
     ocrRecord = cachedOcr.value;
     ocrFromCache = true;
+    ocrMs = Math.max(0, performance.now() - ocrStartedAt);
   } else {
     try {
       const fetchImpl = settings.fetchImpl ?? settings.providerContext.fetchImpl;
@@ -680,6 +703,7 @@ export async function translateSource(
         fetchImpl,
         signal,
       );
+      ocrMs = Math.max(0, performance.now() - ocrStartedAt);
       if (isAbortError(null, signal)) {
         return makeCancelledResult(ocrKey);
       }
@@ -1041,6 +1065,7 @@ export async function translateSource(
       context,
     };
 
+    const translateStartedAt = performance.now();
     try {
       const routerRes = await translateWithRouter(
         translateRequest,
@@ -1049,6 +1074,14 @@ export async function translateSource(
         effectiveProviderContext,
         signal,
       );
+      translateMs = Math.max(0, performance.now() - translateStartedAt);
+      switchedToFallback = routerRes.switchedToFallback;
+      fallbackBlockedReason = routerRes.fallbackBlockedReason;
+      for (const diag of routerRes.diagnosticsByProvider) {
+        retries += Math.max(0, diag.totalAttempts - 1);
+        inputTokens += diag.usage.promptTokens ?? 0;
+        outputTokens += diag.usage.completionTokens ?? 0;
+      }
 
       if (isAbortError(null, signal)) {
         return makeCancelledResult(
@@ -1222,6 +1255,18 @@ export async function translateSource(
     regions,
     originalPreserved: completedCount === 0,
     progress: prog,
+    metrics: {
+      ocrMs,
+      translateMs,
+      retries,
+      tokens: {
+        input: inputTokens,
+        output: outputTokens,
+        total: inputTokens + outputTokens,
+      },
+      switchedToFallback,
+      ...(fallbackBlockedReason !== undefined ? { fallbackBlockedReason } : {}),
+    },
   };
 }
 

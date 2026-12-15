@@ -17,6 +17,7 @@ import {
   type TranslationSettings,
 } from "@manglify/shared/ai";
 import type { OcrOptions, SeriesGlossary } from "@manglify/shared/contracts";
+import { DEFAULT_SFX_PREFERENCE, type SfxPreference } from "@manglify/shared/layout";
 import type { OcrWorkerConfig } from "@manglify/shared/pipeline";
 
 export interface WebWorkerSettings {
@@ -40,6 +41,7 @@ export interface WebSettingsState {
   rememberCredentials: boolean;
   allowSeamNeighbors: boolean;
   showSfx: boolean;
+  sfxPreference: SfxPreference;
   worker: WebWorkerSettings;
   providers: Record<string, ProviderConfig>;
   consents: Record<string, ConsentGrant>;
@@ -77,7 +79,8 @@ export function createDefaultWebSettingsState(): WebSettingsState {
     cacheEnabled: true,
     rememberCredentials: false,
     allowSeamNeighbors: true,
-    showSfx: true,
+    showSfx: false,
+    sfxPreference: DEFAULT_SFX_PREFERENCE,
     worker: {
       baseUrl: DEFAULT_WEB_WORKER_URL,
       route: "loopback",
@@ -173,7 +176,13 @@ export class WebSettingsManager {
   }
 
   replaceState(nextState: WebSettingsState): void {
-    this.state = structuredClone(nextState);
+    const cloned = structuredClone(nextState);
+    const sfxPref = cloned.sfxPreference ?? (cloned.showSfx ? "caption" : DEFAULT_SFX_PREFERENCE);
+    this.state = {
+      ...cloned,
+      sfxPreference: sfxPref,
+      showSfx: sfxPref !== "preserve",
+    };
   }
 
   getTranslationSettings(): TranslationSettings {
@@ -229,6 +238,12 @@ export class WebSettingsManager {
 
   setShowSfx(enabled: boolean): void {
     this.state.showSfx = enabled;
+    this.state.sfxPreference = enabled ? "caption" : "preserve";
+  }
+
+  setSfxPreference(preference: SfxPreference): void {
+    this.state.sfxPreference = preference;
+    this.state.showSfx = preference !== "preserve";
   }
 
   setPrimaryProviderId(providerId: string): void {

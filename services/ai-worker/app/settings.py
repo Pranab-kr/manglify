@@ -63,6 +63,9 @@ class WorkerSettings(BaseSettings):
     pipeline_version: str = Field(default="2.0.0", min_length=1)
     inference_timeout_s: float = Field(default=120.0, gt=0.0)
     simulate_cuda_unavailable: bool = False
+    enable_inpainting: bool = False
+    inpaint_min_free_memory_mb: int = Field(default=256, ge=0)
+    inpaint_max_patch_dim: int = Field(default=1600, ge=64, le=4096)
 
     @property
     def resolved_registry_path(self) -> Path:

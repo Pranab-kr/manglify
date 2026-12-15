@@ -502,6 +502,7 @@ export async function translatePageWithDiagnostics(
     let attempts = 0;
     let transientRetries = 0;
     let paramStripRetried = false;
+    let responseFormatStripRetried = false;
     let repairRetried = false;
     let activeOptionalParams = { ...baseOptionalParams };
     let includeResponseFormat = provider.jsonMode !== "off";
@@ -584,7 +585,7 @@ export async function translatePageWithDiagnostics(
         break;
       }
 
-      if (response.status === 400 && provider.jsonMode === "auto" && !paramStripRetried) {
+      if (response.status === 400 && provider.jsonMode === "auto") {
         const errText = await response.text().catch(() => "");
         const { rejectedParam, rejectedResponseFormat } = extractRejectedParameterName(
           errText,
@@ -593,18 +594,17 @@ export async function translatePageWithDiagnostics(
         if (rejectedParam !== null) {
           delete activeOptionalParams[rejectedParam];
           strippedOptionalParameters.push(rejectedParam);
-          paramStripRetried = true;
           lastErrorCategory = "unavailable";
           continue;
         }
-        if (rejectedResponseFormat && includeResponseFormat) {
+        if (rejectedResponseFormat && includeResponseFormat && !responseFormatStripRetried) {
           includeResponseFormat = false;
+          responseFormatStripRetried = true;
           strippedOptionalParameters.push("response_format");
-          paramStripRetried = true;
           lastErrorCategory = "unavailable";
           continue;
         }
-        if (Object.keys(activeOptionalParams).length > 0) {
+        if (!paramStripRetried && Object.keys(activeOptionalParams).length > 0) {
           strippedOptionalParameters.push(...Object.keys(activeOptionalParams));
           activeOptionalParams = {};
           paramStripRetried = true;

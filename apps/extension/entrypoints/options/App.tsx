@@ -2,6 +2,7 @@ import {
   type FallbackTrigger,
   type FetchModelsResult,
   type NetworkMode,
+  type ParsedTransferReview,
   PROVIDER_PRESETS,
   type ProviderConfig,
   type ProviderRoute,
@@ -11,6 +12,12 @@ import {
   type TestConnectionResult,
 } from "@manglify/shared/ai";
 import type { CacheStoreStats } from "@manglify/shared/cache";
+import type { SeriesGlossary } from "@manglify/shared/contracts";
+import type {
+  ChapterMetricsRecord,
+  LocalReadingHistoryEntry,
+  ReviewedNameSuggestion,
+} from "@manglify/shared/pipeline";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { sendExtensionMessage } from "../../src/browser-adapter.js";
 import type { SanitizedExtensionSettingsSnapshot } from "../../src/protocol.js";
@@ -52,7 +59,18 @@ export const OptionsApp: React.FC = () => {
   // Prompt & Transfer
   const [promptDraft, setPromptDraft] = useState("");
   const [importJsonDraft, setImportJsonDraft] = useState("");
+  const [pendingTransferReview, setPendingTransferReview] = useState<ParsedTransferReview | null>(
+    null,
+  );
   const [exportJsonOut, setExportJsonOut] = useState("");
+  const [glossaries, setGlossaries] = useState<SeriesGlossary[]>([]);
+  const [suggestions, setSuggestions] = useState<ReviewedNameSuggestion[]>([]);
+  const [glossarySeriesDraft, setGlossarySeriesDraft] = useState("default");
+  const [glossarySourceDraft, setGlossarySourceDraft] = useState("");
+  const [glossaryTargetDraft, setGlossaryTargetDraft] = useState("");
+  const [historyEnabled, setHistoryEnabled] = useState(false);
+  const [historyEntries, setHistoryEntries] = useState<LocalReadingHistoryEntry[]>([]);
+  const [chapterMetrics, setChapterMetrics] = useState<Record<string, ChapterMetricsRecord>>({});
   const [cdnOriginDraft, setCdnOriginDraft] = useState(() => {
     const param = new URLSearchParams(window.location.search).get("cdnOrigin");
     return param ?? "";
@@ -70,6 +88,20 @@ export const OptionsApp: React.FC = () => {
       const snap = res.snapshot;
       setSnapshot(snap);
       setCacheStats(res.cacheStats);
+      setHistoryEnabled(snap.historyEnabled);
+      void sendExtensionMessage({ type: "ui:getGlossaries" }).then((gRes) => {
+        if (gRes.ok && gRes.kind === "glossariesData") {
+          setGlossaries(gRes.glossaries);
+          setSuggestions(gRes.suggestions);
+        }
+      });
+      void sendExtensionMessage({ type: "ui:getChapterMetrics" }).then((mRes) => {
+        if (mRes.ok && mRes.kind === "telemetryData") {
+          setHistoryEnabled(mRes.historyEnabled);
+          setHistoryEntries(mRes.history);
+          setChapterMetrics(mRes.metrics);
+        }
+      });
       if (syncDrafts) {
         setWorkerUrl(snap.worker.baseUrl);
         setWorkerRoute(snap.worker.route);
@@ -1019,6 +1051,7 @@ export const OptionsApp: React.FC = () => {
               ["cache", "Clear Cache"],
               ["history", "Clear History"],
               ["edits", "Clear Edits"],
+              ["metrics", "Clear Chapter Metrics"],
               ["credentials", "Clear Credentials"],
               ["all", "Clear All Local Data"],
             ] as const
@@ -1046,6 +1079,177 @@ export const OptionsApp: React.FC = () => {
 
         <hr className="border-slate-800" />
 
+        <div className="space-y-2 rounded border border-slate-800 bg-slate-950/60 p-3">
+          <div className="flex items-center justify-between gap-2">
+            <label className="flex items-center gap-2 text-xs">
+              <input
+                type="checkbox"
+                data-testid="options-history-toggle"
+                checked={historyEnabled}
+                onChange={(e) => {
+                  void sendExtensionMessage({
+                    type: "ui:setHistoryEnabled",
+                    enabled: e.target.checked,
+                  }).then((res) => {
+                    if (res.ok && res.kind === "telemetryData") {
+                      setHistoryEnabled(res.historyEnabled);
+                      setHistoryEntries(res.history);
+                    }
+                  });
+                }}
+              />
+              Enable optional local reading history (off by default, stored separately from caches)
+            </label>
+            <span className="text-[11px] text-slate-400">
+              {historyEntries.length} entries · {Object.keys(chapterMetrics).length} tracked
+              chapters
+            </span>
+          </div>
+          {Object.keys(chapterMetrics).length > 0 && (
+            <div
+              className="space-y-1 text-[11px] text-slate-300"
+              data-testid="chapter-metrics-list"
+            >
+              {Object.values(chapterMetrics).map((rec) => (
+                <div
+                  key={rec.chapterId}
+                  className="flex justify-between gap-2 border-b border-slate-900 py-1"
+                >
+                  <span>{rec.chapterId}</span>
+                  <span>
+                    {rec.pagesProcessed} pages · OCR {Math.round(rec.timingsMs.ocrMs)}ms · TR{" "}
+                    {Math.round(rec.timingsMs.translateMs)}ms · {rec.tokens.total} tok ·{" "}
+                    {rec.retries} retries · hits {rec.cache.ocrHits}/{rec.cache.translationHits}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="space-y-2 rounded border border-slate-800 bg-slate-950/60 p-3">
+          <div className="text-xs font-semibold text-slate-200">
+            Series Glossaries &amp; Reviewed Name Suggestions
+          </div>
+          <div className="flex flex-wrap gap-2 items-center">
+            <input
+              type="text"
+              placeholder="Series ID"
+              value={glossarySeriesDraft}
+              onChange={(e) => setGlossarySeriesDraft(e.target.value)}
+              className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs"
+            />
+            <input
+              type="text"
+              placeholder="Source term"
+              value={glossarySourceDraft}
+              onChange={(e) => setGlossarySourceDraft(e.target.value)}
+              className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs"
+            />
+            <input
+              type="text"
+              placeholder="Target term"
+              value={glossaryTargetDraft}
+              onChange={(e) => setGlossaryTargetDraft(e.target.value)}
+              className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs"
+            />
+            <button
+              type="button"
+              data-testid="options-add-glossary-term"
+              onClick={() => {
+                if (!glossarySourceDraft.trim() || !glossaryTargetDraft.trim()) return;
+                const existing = glossaries.find(
+                  (g) => g.seriesId === glossarySeriesDraft.trim(),
+                ) ?? {
+                  seriesId: glossarySeriesDraft.trim() || "default",
+                  terms: [],
+                };
+                void sendExtensionMessage({
+                  type: "ui:saveGlossary",
+                  glossary: {
+                    ...existing,
+                    terms: [
+                      ...existing.terms,
+                      {
+                        source: glossarySourceDraft.trim(),
+                        target: glossaryTargetDraft.trim(),
+                      },
+                    ],
+                  },
+                }).then((res) => {
+                  if (res.ok && res.kind === "glossariesData") {
+                    setGlossaries(res.glossaries);
+                    setGlossarySourceDraft("");
+                    setGlossaryTargetDraft("");
+                  }
+                });
+              }}
+              className="rounded border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs"
+            >
+              Add Term
+            </button>
+          </div>
+          {glossaries.length > 0 && (
+            <div className="text-[11px] text-slate-300">
+              Saved glossaries:{" "}
+              {glossaries.map((g) => `${g.seriesId} (${g.terms.length})`).join(", ")}
+            </div>
+          )}
+          {suggestions.length > 0 && (
+            <div className="space-y-1 text-[11px]" data-testid="name-suggestions-list">
+              {suggestions.map((sug) => (
+                <div key={sug.id} className="flex items-center justify-between gap-2">
+                  <span>
+                    {sug.source} → {sug.suggestedTarget} ({sug.status})
+                  </span>
+                  {sug.status === "pending" && (
+                    <div className="flex gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void sendExtensionMessage({
+                            type: "ui:reviewNameSuggestion",
+                            suggestionId: sug.id,
+                            decision: "accept",
+                          }).then((res) => {
+                            if (res.ok && res.kind === "glossariesData") {
+                              setGlossaries(res.glossaries);
+                              setSuggestions(res.suggestions);
+                            }
+                          });
+                        }}
+                        className="rounded border border-emerald-700 px-2 py-0.5 text-[11px]"
+                      >
+                        Accept
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void sendExtensionMessage({
+                            type: "ui:reviewNameSuggestion",
+                            suggestionId: sug.id,
+                            decision: "reject",
+                          }).then((res) => {
+                            if (res.ok && res.kind === "glossariesData") {
+                              setGlossaries(res.glossaries);
+                              setSuggestions(res.suggestions);
+                            }
+                          });
+                        }}
+                        className="rounded border border-slate-700 px-2 py-0.5 text-[11px]"
+                      >
+                        Reject
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <hr className="border-slate-800" />
+
         <div className="flex flex-wrap gap-2 items-center">
           <button
             type="button"
@@ -1055,7 +1259,7 @@ export const OptionsApp: React.FC = () => {
                 if (res.ok && res.kind === "data") {
                   setExportJsonOut(String(res.data));
                   setStatusMsg(
-                    "Exported sanitized settings (API keys, tokens, history & consents omitted).",
+                    "Exported sanitized settings transfer bundle (API keys, tokens, history & consents omitted).",
                   );
                 }
               });
@@ -1066,27 +1270,75 @@ export const OptionsApp: React.FC = () => {
           </button>
           <button
             type="button"
-            data-testid="options-import-settings"
+            data-testid="options-review-import"
             onClick={() => {
               void sendExtensionMessage({
-                type: "ui:importSettings",
+                type: "ui:reviewImportSettings",
                 rawJson: importJsonDraft,
               }).then((res) => {
-                if (res.ok) {
+                if (res.ok && res.kind === "transferReview") {
+                  setPendingTransferReview(res.review);
                   setStatusMsg(
-                    "Imported sanitized settings; grant destination consent before use.",
+                    `Review ${res.review.review.destinations.length} destinations and ${res.review.review.glossaryCount} glossaries before confirming import.`,
                   );
-                  void refreshSnapshot(true);
-                } else {
+                } else if (!res.ok) {
+                  setPendingTransferReview(null);
                   setStatusMsg(res.message);
                 }
               });
             }}
             className="rounded border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-semibold"
           >
-            Import Sanitized Settings
+            Review Import
           </button>
+          {pendingTransferReview && (
+            <button
+              type="button"
+              data-testid="options-confirm-import"
+              onClick={() => {
+                void sendExtensionMessage({
+                  type: "ui:confirmImportSettings",
+                  rawJson: importJsonDraft,
+                  confirmed: true,
+                }).then((res) => {
+                  if (res.ok) {
+                    setPendingTransferReview(null);
+                    setStatusMsg(
+                      "Confirmed import; all destination consents reset — grant consent before use.",
+                    );
+                    void refreshSnapshot(true);
+                  } else {
+                    setStatusMsg(res.message);
+                  }
+                });
+              }}
+              className="rounded border border-emerald-700 bg-emerald-950 px-3 py-1.5 text-xs font-semibold text-emerald-200"
+            >
+              Confirm Import (Reset Consents)
+            </button>
+          )}
         </div>
+
+        {pendingTransferReview && (
+          <div
+            data-testid="transfer-review-summary"
+            className="rounded border border-amber-800 bg-amber-950/40 p-2 text-xs text-amber-200 space-y-1"
+          >
+            <div>
+              Transfer summary: {pendingTransferReview.review.destinations.length} destinations,{" "}
+              {pendingTransferReview.review.glossaryCount} glossaries (
+              {pendingTransferReview.review.totalGlossaryTerms} terms). Consents will reset on
+              import.
+            </div>
+            <ul className="list-disc pl-4 text-[11px]">
+              {pendingTransferReview.review.destinations.map((dest) => (
+                <li key={`${dest.role}:${dest.id}`}>
+                  {dest.role}: {dest.origin} ({dest.route})
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
 
         {exportJsonOut && (
           <textarea
@@ -1100,7 +1352,10 @@ export const OptionsApp: React.FC = () => {
           rows={3}
           placeholder="Paste exported sanitized settings JSON here to import..."
           value={importJsonDraft}
-          onChange={(e) => setImportJsonDraft(e.target.value)}
+          onChange={(e) => {
+            setImportJsonDraft(e.target.value);
+            setPendingTransferReview(null);
+          }}
           className="rounded border border-slate-800 bg-slate-950 p-2 font-mono text-[11px]"
         />
       </section>

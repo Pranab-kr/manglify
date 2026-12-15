@@ -1,7 +1,7 @@
 "use client";
 
 import type { Box, BubbleKind, EditTypography } from "@manglify/shared/contracts";
-import type { PageRenderPlan } from "@manglify/shared/layout";
+import type { PageRenderPlan, SfxPreference } from "@manglify/shared/layout";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { PageStage } from "@/components/PageStage";
@@ -51,6 +51,7 @@ export default function StudioPage() {
     setSelectedRegionId,
     setCompareOriginal,
     setExpiredPatchPolicy,
+    updateSfxPreference,
     editRegionSourceText,
     editRegionEnglishText,
     editRegionGeometryAndStyle,
@@ -152,6 +153,7 @@ export default function StudioPage() {
         regions: regionsForExport,
         format,
         showSfx: settings.showSfx,
+        sfxPreference: settings.sfxPreference,
         expiredPatchPolicy,
         signal: controller.signal,
       });
@@ -234,6 +236,7 @@ export default function StudioPage() {
         pages: exportPages,
         format: exportFormat,
         showSfx: settings.showSfx,
+        sfxPreference: settings.sfxPreference,
         expiredPatchPolicy,
         signal: controller.signal,
         onProgress: (p) => setExportProgress(p),
@@ -342,6 +345,17 @@ export default function StudioPage() {
 
         {/* Export Controls */}
         <div className="flex flex-wrap items-center gap-2">
+          <select
+            aria-label="SFX rendering mode"
+            data-testid="studio-sfx-preference"
+            value={settings.sfxPreference}
+            onChange={(ev) => void updateSfxPreference(ev.target.value as SfxPreference)}
+            className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs"
+          >
+            <option value="preserve">SFX: Preserve</option>
+            <option value="caption">SFX: Caption</option>
+            <option value="clean-and-replace">SFX: Clean &amp; Replace</option>
+          </select>
           <select
             aria-label="Export image format"
             data-testid="studio-export-format"
@@ -465,6 +479,7 @@ export default function StudioPage() {
             objectUrl={pageUrls.get(activePageIndex)}
             fontLoaded={fontLoaded}
             showSfx={settings.showSfx}
+            sfxPreference={settings.sfxPreference}
             compareOriginal={compareOriginal}
             selectedRegionId={selectedRegionId}
             cropMode={false}

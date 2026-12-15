@@ -1,6 +1,7 @@
 "use client";
 
 import type { Cleaning, ReadingDirection, SourceLanguage } from "@manglify/shared/contracts";
+import type { SfxPreference } from "@manglify/shared/layout";
 import Link from "next/link";
 import { useCallback, useEffect, useRef } from "react";
 import { PageStage } from "@/components/PageStage";
@@ -37,7 +38,7 @@ export default function ReaderPage() {
     retrySingleRegion,
     cancelTranslation,
     updateWorkerSettings,
-    updateShowSfx,
+    updateSfxPreference,
     updateAllowSeamNeighbors,
     setWorkerConsent,
     setProviderConsent,
@@ -336,14 +337,18 @@ export default function ReaderPage() {
               Hold Original
             </button>
 
-            <label className="flex cursor-pointer items-center gap-1.5 text-xs text-slate-300">
-              <input
-                type="checkbox"
-                data-testid="sfx-toggle"
-                checked={settings.showSfx}
-                onChange={(ev) => void updateShowSfx(ev.target.checked)}
-              />
-              SFX
+            <label className="flex items-center gap-1.5 text-xs text-slate-300">
+              <span>SFX</span>
+              <select
+                data-testid="sfx-preference"
+                value={settings.sfxPreference}
+                onChange={(ev) => void updateSfxPreference(ev.target.value as SfxPreference)}
+                className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-100"
+              >
+                <option value="preserve">Preserve art (default)</option>
+                <option value="caption">Caption</option>
+                <option value="clean-and-replace">Clean &amp; Replace</option>
+              </select>
             </label>
           </div>
         </div>
@@ -583,6 +588,7 @@ export default function ReaderPage() {
                       objectUrl={pageUrls.get(idx)}
                       fontLoaded={fontLoaded}
                       showSfx={settings.showSfx}
+                      sfxPreference={settings.sfxPreference}
                       compareOriginal={effectiveCompare}
                       selectedRegionId={selectedRegionId}
                       cropMode={cropMode && idx === activePageIndex}
@@ -611,6 +617,7 @@ export default function ReaderPage() {
                     objectUrl={pageUrls.get(activePageIndex + 1)}
                     fontLoaded={fontLoaded}
                     showSfx={settings.showSfx}
+                    sfxPreference={settings.sfxPreference}
                     compareOriginal={effectiveCompare}
                     selectedRegionId={selectedRegionId}
                     cropMode={false}
@@ -627,6 +634,7 @@ export default function ReaderPage() {
                   objectUrl={pageUrls.get(activePageIndex)}
                   fontLoaded={fontLoaded}
                   showSfx={settings.showSfx}
+                  sfxPreference={settings.sfxPreference}
                   compareOriginal={effectiveCompare}
                   selectedRegionId={selectedRegionId}
                   cropMode={cropMode}
@@ -644,6 +652,7 @@ export default function ReaderPage() {
                   objectUrl={pageUrls.get(activePageIndex)}
                   fontLoaded={fontLoaded}
                   showSfx={settings.showSfx}
+                  sfxPreference={settings.sfxPreference}
                   compareOriginal={effectiveCompare}
                   selectedRegionId={selectedRegionId}
                   cropMode={cropMode}

@@ -3,17 +3,39 @@ import {
   createOriginBoundCredentialStore,
   createProviderConfigFromPreset,
   DEFAULT_TRANSLATION_PROMPT,
+  exportRedactedTransferPayload,
   type FetchLike,
   isLoopbackHostname,
   type NetworkMode,
   type OriginBoundCredentialStore,
+  type ParsedTransferReview,
   type ProviderConfig,
   type ProviderRoute,
+  parseAndReviewTransferPayload,
   type QualityPresetName,
   resolveProviderUrls,
   type TranslationSettings,
 } from "@manglify/shared/ai";
-import { resolveOcrWorkerPolicy, WorkerPolicyError } from "@manglify/shared/pipeline";
+import type { SeriesGlossary } from "@manglify/shared/contracts";
+import { DEFAULT_SFX_PREFERENCE } from "@manglify/shared/layout";
+import {
+  appendLocalHistoryEntry,
+  applyAcceptedSuggestionToGlossary,
+  type ChapterMetricsRecord,
+  clearLocalHistory,
+  createDefaultLocalHistoryState,
+  extractLocalNameSuggestions,
+  type LocalReadingHistoryEntry,
+  type LocalReadingHistoryState,
+  type PageMetricsSample,
+  type ReviewedNameSuggestion,
+  recordPageSampleToChapterMetrics,
+  resetChapterMetrics,
+  resolveOcrWorkerPolicy,
+  reviewNameSuggestion,
+  setLocalHistoryEnabled,
+  WorkerPolicyError,
+} from "@manglify/shared/pipeline";
 import type {
   ActiveTabSession,
   BrowserApiAdapter,
@@ -30,6 +52,9 @@ const STORAGE_SETTINGS_KEY = "manglify:settings:v1";
 const STORAGE_CONSENTS_KEY = "manglify:consents:v1";
 const STORAGE_SITE_PREFS_KEY = "manglify:site_prefs:v1";
 const STORAGE_CREDENTIALS_KEY = "manglify:remembered_credentials:v1";
+const STORAGE_GLOSSARIES_KEY = "manglify:glossaries:v1";
+const STORAGE_HISTORY_KEY = "manglify:reading_history:v1";
+const STORAGE_METRICS_KEY = "manglify:chapter_metrics:v1";
 
 const DEFAULT_OCR_WORKER_URL = "http://127.0.0.1:8000";
 const DEFAULT_MAX_IMAGE_RESPONSE_BYTES = 16 * 1024 * 1024;
@@ -257,7 +282,8 @@ function defaultSitePreference(origin: string): SitePreference {
     fabPosition: { x: 64, y: 120 },
     sourceLang: "auto",
     readingDirection: "rtl",
-    showSfx: true,
+    showSfx: false,
+    sfxPreference: DEFAULT_SFX_PREFERENCE,
     cleaning: "solid",
   };
 }
@@ -376,6 +402,11 @@ export class PermissionRegistry {
     pairings: {},
   };
   private sitePreferences: Record<string, SitePreference> = {};
+  private glossaries: SeriesGlossary[] = [];
+  private readingHistory: LocalReadingHistoryState = createDefaultLocalHistoryState();
+  private chapterMetrics: Record<string, ChapterMetricsRecord> = {};
+  private pendingSuggestions: ReviewedNameSuggestion[] = [];
+  private pendingSuggestionSeriesId = "default";
 
   constructor(deps: { browserApi: BrowserApiAdapter; now?: (() => number) | undefined }) {
     this.browserApi = deps.browserApi;
@@ -388,6 +419,9 @@ export class PermissionRegistry {
       STORAGE_CONSENTS_KEY,
       STORAGE_SITE_PREFS_KEY,
       STORAGE_CREDENTIALS_KEY,
+      STORAGE_GLOSSARIES_KEY,
+      STORAGE_HISTORY_KEY,
+      STORAGE_METRICS_KEY,
     ]);
 
     const savedSettings = raw[STORAGE_SETTINGS_KEY] as
@@ -427,7 +461,44 @@ export class PermissionRegistry {
 
     const savedPrefs = raw[STORAGE_SITE_PREFS_KEY] as Record<string, SitePreference> | undefined;
     if (savedPrefs && typeof savedPrefs === "object") {
-      this.sitePreferences = { ...savedPrefs };
+      const normalized: Record<string, SitePreference> = {};
+      for (const [orig, pref] of Object.entries(savedPrefs)) {
+        const sfxPref =
+          pref.sfxPreference === "preserve" ||
+          pref.sfxPreference === "caption" ||
+          pref.sfxPreference === "clean-and-replace"
+            ? pref.sfxPreference
+            : pref.showSfx
+              ? "caption"
+              : DEFAULT_SFX_PREFERENCE;
+        normalized[orig] = {
+          ...defaultSitePreference(orig),
+          ...pref,
+          sfxPreference: sfxPref,
+          showSfx: sfxPref !== "preserve",
+        };
+      }
+      this.sitePreferences = normalized;
+    }
+
+    const savedGlossaries = raw[STORAGE_GLOSSARIES_KEY] as SeriesGlossary[] | undefined;
+    if (Array.isArray(savedGlossaries)) {
+      this.glossaries = structuredClone(savedGlossaries);
+    }
+
+    const savedHistory = raw[STORAGE_HISTORY_KEY] as Partial<LocalReadingHistoryState> | undefined;
+    if (savedHistory && typeof savedHistory === "object") {
+      this.readingHistory = {
+        enabled: Boolean(savedHistory.enabled),
+        entries: Array.isArray(savedHistory.entries) ? structuredClone(savedHistory.entries) : [],
+      };
+    }
+
+    const savedMetrics = raw[STORAGE_METRICS_KEY] as
+      | Record<string, ChapterMetricsRecord>
+      | undefined;
+    if (savedMetrics && typeof savedMetrics === "object") {
+      this.chapterMetrics = structuredClone(savedMetrics);
     }
 
     this.providerCredentials.clear();
@@ -590,9 +661,17 @@ export class PermissionRegistry {
   getSitePreference(rawOrigin: string): SitePreference {
     const origin = normalizeOrigin(rawOrigin);
     const existing = this.sitePreferences[origin];
-    return existing
-      ? { ...existing, fabPosition: { ...existing.fabPosition } }
-      : defaultSitePreference(origin);
+    if (!existing) {
+      return defaultSitePreference(origin);
+    }
+    const sfxPreference =
+      existing.sfxPreference ?? (existing.showSfx ? "caption" : DEFAULT_SFX_PREFERENCE);
+    return {
+      ...existing,
+      sfxPreference,
+      showSfx: sfxPreference !== "preserve",
+      fabPosition: { ...existing.fabPosition },
+    };
   }
 
   async setSitePreference(
@@ -601,10 +680,18 @@ export class PermissionRegistry {
   ): Promise<SitePreference> {
     const origin = normalizeOrigin(rawOrigin);
     const current = this.getSitePreference(origin);
+    let nextSfxPreference = current.sfxPreference;
+    if (patch.sfxPreference !== undefined) {
+      nextSfxPreference = patch.sfxPreference;
+    } else if (patch.showSfx !== undefined) {
+      nextSfxPreference = patch.showSfx ? "caption" : "preserve";
+    }
     const next: SitePreference = {
       ...current,
       ...patch,
       origin,
+      sfxPreference: nextSfxPreference,
+      showSfx: nextSfxPreference !== "preserve",
       fabPosition: patch.fabPosition ? { ...patch.fabPosition } : current.fabPosition,
     };
     this.sitePreferences[origin] = next;
@@ -1200,11 +1287,18 @@ export class PermissionRegistry {
     };
     this.settings = createDefaultSettings();
     this.sitePreferences = {};
+    this.glossaries = [];
+    this.readingHistory = createDefaultLocalHistoryState();
+    this.chapterMetrics = {};
+    this.pendingSuggestions = [];
     await this.browserApi.storage.remove([
       STORAGE_SETTINGS_KEY,
       STORAGE_CONSENTS_KEY,
       STORAGE_SITE_PREFS_KEY,
       STORAGE_CREDENTIALS_KEY,
+      STORAGE_GLOSSARIES_KEY,
+      STORAGE_HISTORY_KEY,
+      STORAGE_METRICS_KEY,
     ]);
   }
 
@@ -1242,6 +1336,8 @@ export class PermissionRegistry {
         : {}),
       rememberCredentials: this.settings.rememberCredentials,
       cacheEnabled: this.settings.cacheEnabled,
+      historyEnabled: this.readingHistory.enabled,
+      glossariesCount: this.glossaries.length,
       worker: {
         ...this.settings.worker,
         options: { ...this.settings.worker.options },
@@ -1261,60 +1357,237 @@ export class PermissionRegistry {
   }
 
   exportSanitizedSettings(): string {
-    // Strictly omit credentials, tokens, custom headers, history, and consent grants
-    const providersExport: Record<string, ProviderConfig> = {};
-    for (const [id, cfg] of Object.entries(this.settings.providers)) {
-      providersExport[id] = {
-        id: cfg.id,
-        revision: cfg.revision,
-        baseUrl: cfg.baseUrl,
-        model: cfg.model,
-        route: cfg.route,
-        mode: cfg.mode,
-        jsonMode: cfg.jsonMode,
-        timeoutMs: cfg.timeoutMs,
-        maxConcurrency: cfg.maxConcurrency,
-        ...(cfg.maxInputTokens !== undefined ? { maxInputTokens: cfg.maxInputTokens } : {}),
-        ...(cfg.maxOutputTokens !== undefined ? { maxOutputTokens: cfg.maxOutputTokens } : {}),
-        ...(cfg.temperature !== undefined ? { temperature: cfg.temperature } : {}),
-        ...(cfg.optionalParameters !== undefined
-          ? { optionalParameters: { ...cfg.optionalParameters } }
-          : {}),
-        ...(cfg.endpointOverrides !== undefined
-          ? { endpointOverrides: { ...cfg.endpointOverrides } }
-          : {}),
-      };
-    }
-
-    return JSON.stringify(
-      {
-        version: 1,
-        network: this.settings.network,
-        quality: this.settings.quality,
-        prompt: this.settings.prompt,
+    return exportRedactedTransferPayload({
+      settings: {
         primaryProviderId: this.settings.primaryProviderId,
         ...(this.settings.fallbackProviderId !== undefined
           ? { fallbackProviderId: this.settings.fallbackProviderId }
           : {}),
+        network: this.settings.network,
+        quality: this.settings.quality,
+        prompt: this.settings.prompt,
         cacheEnabled: this.settings.cacheEnabled,
-        worker: {
-          baseUrl: this.settings.worker.baseUrl,
-          route: this.settings.worker.route,
-          pipelineVersion: this.settings.worker.pipelineVersion,
-          options: { ...this.settings.worker.options },
-        },
-        providers: providersExport,
-        sitePreferences: this.sitePreferences,
       },
-      null,
-      2,
+      worker: {
+        baseUrl: this.settings.worker.baseUrl,
+        route: this.settings.worker.route,
+        pipelineVersion: this.settings.worker.pipelineVersion,
+        options: { ...this.settings.worker.options },
+      },
+      providers: this.settings.providers,
+      glossaries: this.glossaries,
+    });
+  }
+
+  reviewTransferImport(rawJson: string): ParsedTransferReview {
+    return parseAndReviewTransferPayload(rawJson);
+  }
+
+  async applyReviewedTransfer(
+    reviewed: ParsedTransferReview,
+    explicitUserConfirmed: boolean,
+  ): Promise<{ importedGlossaries: SeriesGlossary[] }> {
+    if (!explicitUserConfirmed) {
+      throw new Error(
+        "Transfer import requires explicit user confirmation after reviewing destinations.",
+      );
+    }
+
+    const { payload } = reviewed;
+    this.settings.network = payload.settings.network;
+    this.settings.quality = payload.settings.quality;
+    this.settings.prompt = payload.settings.prompt;
+    this.settings.primaryProviderId = payload.settings.primaryProviderId;
+    this.settings.fallbackProviderId = payload.settings.fallbackProviderId;
+    if (payload.settings.cacheEnabled !== undefined) {
+      this.settings.cacheEnabled = payload.settings.cacheEnabled;
+    }
+
+    if (payload.worker) {
+      normalizeOrigin(payload.worker.baseUrl);
+      await this.setWorkerConfig(
+        {
+          baseUrl: payload.worker.baseUrl,
+          route: payload.worker.route,
+          pipelineVersion: payload.worker.pipelineVersion,
+          options: { ...payload.worker.options },
+          consentGranted: false,
+        },
+        false,
+      );
+    }
+
+    for (const [id, cfg] of Object.entries(payload.providers)) {
+      resolveProviderUrls(cfg.baseUrl, cfg.endpointOverrides);
+      await this.setProviderConfig({ ...cfg, id });
+    }
+
+    for (const glossary of payload.glossaries) {
+      await this.saveGlossary(glossary);
+    }
+
+    this.consents.workerGranted = false;
+    this.consents.providers = {};
+    this.consents.pairings = {};
+    this.settings.worker.consentGranted = false;
+
+    await this.saveSettings();
+    await this.saveConsents();
+    return { importedGlossaries: structuredClone(payload.glossaries) };
+  }
+
+  getGlossaries(): SeriesGlossary[] {
+    return structuredClone(this.glossaries);
+  }
+
+  async saveGlossary(glossary: SeriesGlossary): Promise<SeriesGlossary[]> {
+    const cleanTerms = glossary.terms
+      .map((t) => ({
+        source: t.source.trim(),
+        target: t.target.trim(),
+        ...(t.notes !== undefined && t.notes.trim().length > 0 ? { notes: t.notes.trim() } : {}),
+      }))
+      .filter((t) => t.source.length > 0 && t.target.length > 0);
+    const normalized: SeriesGlossary = {
+      seriesId: glossary.seriesId.trim() || "default",
+      terms: cleanTerms,
+      ...(glossary.tone !== undefined && glossary.tone.trim().length > 0
+        ? { tone: glossary.tone.trim() }
+        : {}),
+    };
+    const next = this.glossaries.filter((g) => g.seriesId !== normalized.seriesId);
+    next.push(normalized);
+    this.glossaries = next;
+    await this.browserApi.storage.set({ [STORAGE_GLOSSARIES_KEY]: this.glossaries });
+    return this.getGlossaries();
+  }
+
+  async deleteGlossary(seriesId: string): Promise<SeriesGlossary[]> {
+    this.glossaries = this.glossaries.filter((g) => g.seriesId !== seriesId);
+    await this.browserApi.storage.set({ [STORAGE_GLOSSARIES_KEY]: this.glossaries });
+    return this.getGlossaries();
+  }
+
+  extractLocalNameSuggestions(
+    seriesId: string,
+    lines: readonly { sourceText: string; translatedText?: string | undefined }[],
+  ): ReviewedNameSuggestion[] {
+    const cleanSeries = seriesId.trim() || "default";
+    const existingGlossary: SeriesGlossary = this.glossaries.find(
+      (g) => g.seriesId === cleanSeries,
+    ) ?? {
+      seriesId: cleanSeries,
+      terms: [],
+    };
+    this.pendingSuggestionSeriesId = cleanSeries;
+    this.pendingSuggestions = extractLocalNameSuggestions(lines, existingGlossary);
+    return structuredClone(this.pendingSuggestions);
+  }
+
+  getPendingSuggestions(): ReviewedNameSuggestion[] {
+    return structuredClone(this.pendingSuggestions);
+  }
+
+  async reviewNameSuggestion(
+    suggestionId: string,
+    decision: "accept" | "reject",
+    editedTarget?: string,
+  ): Promise<{
+    suggestions: ReviewedNameSuggestion[];
+    glossaries: SeriesGlossary[];
+  }> {
+    const reviewed = reviewNameSuggestion(
+      this.pendingSuggestions,
+      suggestionId,
+      decision,
+      editedTarget,
     );
+    this.pendingSuggestions = reviewed.updatedSuggestions;
+    if (reviewed.acceptedSuggestion) {
+      const seriesId = this.pendingSuggestionSeriesId || "default";
+      const existing: SeriesGlossary = this.glossaries.find((g) => g.seriesId === seriesId) ?? {
+        seriesId,
+        terms: [],
+      };
+      const updatedGlossary = applyAcceptedSuggestionToGlossary(
+        existing,
+        reviewed.acceptedSuggestion,
+      );
+      await this.saveGlossary(updatedGlossary);
+    }
+    return {
+      suggestions: this.getPendingSuggestions(),
+      glossaries: this.getGlossaries(),
+    };
+  }
+
+  async setHistoryEnabled(enabled: boolean): Promise<boolean> {
+    this.readingHistory = setLocalHistoryEnabled(this.readingHistory, enabled);
+    await this.browserApi.storage.set({ [STORAGE_HISTORY_KEY]: this.readingHistory });
+    return this.readingHistory.enabled;
+  }
+
+  getHistoryEnabled(): boolean {
+    return this.readingHistory.enabled;
+  }
+
+  async recordReadingHistory(input: {
+    seriesId: string;
+    chapterLabel: string;
+    pageIndex: number;
+  }): Promise<void> {
+    if (!this.readingHistory.enabled) {
+      return;
+    }
+    this.readingHistory = appendLocalHistoryEntry(this.readingHistory, {
+      seriesId: input.seriesId,
+      chapterLabel: input.chapterLabel,
+      pageIndex: input.pageIndex,
+      updatedAt: new Date(this.now()).toISOString(),
+    });
+    await this.browserApi.storage.set({ [STORAGE_HISTORY_KEY]: this.readingHistory });
+  }
+
+  getReadingHistory(): LocalReadingHistoryEntry[] {
+    return structuredClone(this.readingHistory.entries);
+  }
+
+  async clearReadingHistory(): Promise<void> {
+    this.readingHistory = clearLocalHistory(this.readingHistory);
+    await this.browserApi.storage.set({ [STORAGE_HISTORY_KEY]: this.readingHistory });
+  }
+
+  async recordChapterMetricSample(sample: Omit<PageMetricsSample, "nowIso">): Promise<void> {
+    this.chapterMetrics = recordPageSampleToChapterMetrics(this.chapterMetrics, {
+      ...sample,
+      nowIso: new Date(this.now()).toISOString(),
+    });
+    await this.browserApi.storage.set({ [STORAGE_METRICS_KEY]: this.chapterMetrics });
+  }
+
+  getChapterMetrics(): Record<string, ChapterMetricsRecord> {
+    return structuredClone(this.chapterMetrics);
+  }
+
+  async clearChapterMetrics(chapterId?: string): Promise<void> {
+    this.chapterMetrics = resetChapterMetrics(this.chapterMetrics, chapterId);
+    if (Object.keys(this.chapterMetrics).length === 0) {
+      await this.browserApi.storage.remove(STORAGE_METRICS_KEY);
+    } else {
+      await this.browserApi.storage.set({ [STORAGE_METRICS_KEY]: this.chapterMetrics });
+    }
   }
 
   async importSanitizedSettings(rawJson: string): Promise<void> {
     const parsed = JSON.parse(rawJson) as Record<string, unknown>;
     if (!parsed || typeof parsed !== "object" || parsed.version !== 1) {
       throw new Error("Unsupported settings transfer payload.");
+    }
+
+    if (parsed.kind === "manglify-settings-transfer") {
+      const reviewed = this.reviewTransferImport(rawJson);
+      await this.applyReviewedTransfer(reviewed, true);
+      return;
     }
 
     // Recursively reject secret, credential, custom header, or pre-approved consent fields

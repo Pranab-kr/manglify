@@ -1,6 +1,7 @@
 import type {
   ConsentGrant,
   NetworkMode,
+  ParsedTransferReview,
   ProviderConfig,
   ProviderRoute,
   QualityPresetName,
@@ -13,10 +14,19 @@ import type {
   OcrOptions,
   PixelBox,
   ReadingDirection,
+  SeriesGlossary,
   Size2D,
   SourceLanguage,
 } from "@manglify/shared/contracts";
-import type { PageJobProgress, PageJobResult, RegionEditState } from "@manglify/shared/pipeline";
+import type { SfxPreference } from "@manglify/shared/layout";
+import type {
+  ChapterMetricsRecord,
+  LocalReadingHistoryEntry,
+  PageJobProgress,
+  PageJobResult,
+  RegionEditState,
+  ReviewedNameSuggestion,
+} from "@manglify/shared/pipeline";
 
 export type ActivationMethod = "action" | "context_menu" | "persistent_opt_in";
 export type TranslationScope = "page" | "region" | "chapter";
@@ -58,6 +68,7 @@ export interface SitePreference {
   sourceLang: SourceLanguage;
   readingDirection: ReadingDirection;
   showSfx: boolean;
+  sfxPreference: SfxPreference;
   cleaning: Cleaning;
 }
 
@@ -127,6 +138,8 @@ export interface SanitizedExtensionSettingsSnapshot {
   fallbackProviderId?: string | undefined;
   rememberCredentials: boolean;
   cacheEnabled: boolean;
+  historyEnabled: boolean;
+  glossariesCount: number;
   worker: SanitizedWorkerSummary;
   providers: Record<string, SanitizedProviderSummary>;
   consents: {
@@ -376,9 +389,31 @@ export type UiToBackgroundMessage =
   | { type: "ui:testWorkerHealth" }
   | { type: "ui:retryInterruptedJob"; jobId: string }
   | { type: "ui:cancelTabJob"; tabId: number; frameId?: number | undefined }
-  | { type: "ui:clearData"; target: "cache" | "history" | "edits" | "credentials" | "all" }
+  | {
+      type: "ui:clearData";
+      target: "cache" | "history" | "edits" | "metrics" | "credentials" | "all";
+    }
   | { type: "ui:exportSettings" }
-  | { type: "ui:importSettings"; rawJson: string };
+  | { type: "ui:reviewImportSettings"; rawJson: string }
+  | { type: "ui:confirmImportSettings"; rawJson: string; confirmed: boolean }
+  | { type: "ui:importSettings"; rawJson: string }
+  | { type: "ui:getGlossaries" }
+  | { type: "ui:saveGlossary"; glossary: SeriesGlossary }
+  | { type: "ui:deleteGlossary"; seriesId: string }
+  | {
+      type: "ui:extractNameSuggestions";
+      seriesId: string;
+      lines: { sourceText: string; translatedText?: string | undefined }[];
+    }
+  | {
+      type: "ui:reviewNameSuggestion";
+      suggestionId: string;
+      decision: "accept" | "reject";
+      editedTarget?: string | undefined;
+    }
+  | { type: "ui:setHistoryEnabled"; enabled: boolean }
+  | { type: "ui:getReadingHistory" }
+  | { type: "ui:getChapterMetrics" };
 
 export type ExtensionRuntimeMessage = ContentToBackgroundMessage | UiToBackgroundMessage;
 
@@ -432,6 +467,24 @@ export type ExtensionResponse =
             browserProviderPermission: boolean;
           }
         | undefined;
+    }
+  | {
+      ok: true;
+      kind: "transferReview";
+      review: ParsedTransferReview;
+    }
+  | {
+      ok: true;
+      kind: "glossariesData";
+      glossaries: SeriesGlossary[];
+      suggestions: ReviewedNameSuggestion[];
+    }
+  | {
+      ok: true;
+      kind: "telemetryData";
+      historyEnabled: boolean;
+      history: LocalReadingHistoryEntry[];
+      metrics: Record<string, ChapterMetricsRecord>;
     }
   | { ok: true; kind: "data"; data: unknown }
   | { ok: false; code: string; message: string; progress?: PageJobProgress | undefined };

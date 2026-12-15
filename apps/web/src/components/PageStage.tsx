@@ -1,7 +1,12 @@
 "use client";
 
 import type { Box } from "@manglify/shared/contracts";
-import { computeContainedContentRect, type PageRenderPlan } from "@manglify/shared/layout";
+import {
+  computeContainedContentRect,
+  DEFAULT_SFX_PREFERENCE,
+  type PageRenderPlan,
+  type SfxPreference,
+} from "@manglify/shared/layout";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   buildStudioPageRenderPlan,
@@ -16,6 +21,7 @@ export interface PageStageProps {
   objectUrl: string | undefined;
   fontLoaded: boolean;
   showSfx: boolean;
+  sfxPreference?: SfxPreference | undefined;
   compareOriginal: boolean;
   selectedRegionId: string | null;
   cropMode: boolean;
@@ -33,6 +39,7 @@ export function PageStage({
   objectUrl,
   fontLoaded,
   showSfx,
+  sfxPreference,
   compareOriginal,
   selectedRegionId,
   cropMode,
@@ -70,6 +77,9 @@ export function PageStage({
     return undefined;
   }, []);
 
+  const resolvedSfxPreference: SfxPreference =
+    sfxPreference ?? (showSfx ? "caption" : DEFAULT_SFX_PREFERENCE);
+
   const plan = useMemo(() => {
     const measurer = createWebTextMeasurer(fontLoaded);
     return buildStudioPageRenderPlan({
@@ -79,7 +89,7 @@ export function PageStage({
       containerSize: stageSize,
       regions: page.regions,
       measurer,
-      showSfx,
+      sfxPreference: resolvedSfxPreference,
       options: { expiredPatchPolicy },
     });
   }, [
@@ -90,7 +100,7 @@ export function PageStage({
     page.entry.width,
     page.generation,
     page.regions,
-    showSfx,
+    resolvedSfxPreference,
     stageSize,
   ]);
 
@@ -230,64 +240,84 @@ export function PageStage({
           const srcBoxH = item.boxPx.height / contentRect.scale;
 
           return (
-            <button
-              key={item.id}
-              type="button"
-              data-region-id={item.id}
-              data-mode={item.mode}
-              data-status={item.status}
-              data-clipped={String(clipped)}
-              data-seam-logical-id={item.seamLogicalId ?? ""}
-              data-metrics-source={item.metricsSource}
-              data-src-box-x={srcBoxX.toFixed(3)}
-              data-src-box-y={srcBoxY.toFixed(3)}
-              data-src-box-w={srcBoxW.toFixed(3)}
-              data-src-box-h={srcBoxH.toFixed(3)}
-              onClick={() => onSelectRegion(item.id)}
-              title={item.expandable && item.translatedText ? item.translatedText : undefined}
-              className={`absolute appearance-none overflow-hidden border-0 p-0 text-left focus:outline-none ${
-                selectedRegionId === item.id ? "ring-2 ring-sky-400" : ""
-              }`}
-              style={{
-                left: `${left}px`,
-                top: `${top}px`,
-                width: `${width}px`,
-                height: `${height}px`,
-                backgroundColor:
-                  item.mode === "bubble" && item.fillHex ? item.fillHex : "rgba(15, 23, 42, 0.88)",
-                borderRadius: item.mode === "caption" ? `${Math.min(8, height / 4)}px` : undefined,
-                color: item.inkHex,
-                fontFamily: item.fontFamily,
-                fontWeight: 600,
-                fontSize: `${item.fontSizePx}px`,
-                lineHeight: `${item.lineHeightPx}px`,
-                textAlign: item.align,
-              }}
-            >
-              <span
+            <React.Fragment key={item.id}>
+              {item.transientPatch && (
+                // biome-ignore lint/performance/noImgElement: Transient in-memory WebP inpaint data URL must render synchronously over page geometry.
+                <img
+                  data-testid="stage-region-patch"
+                  alt=""
+                  src={`data:image/webp;base64,${item.transientPatch.webpBase64}`}
+                  className="pointer-events-none absolute"
+                  style={{
+                    left: `${item.transientPatch.boundsPx.x}px`,
+                    top: `${item.transientPatch.boundsPx.y}px`,
+                    width: `${item.transientPatch.boundsPx.width}px`,
+                    height: `${item.transientPatch.boundsPx.height}px`,
+                  }}
+                />
+              )}
+              <button
+                type="button"
+                data-region-id={item.id}
+                data-mode={item.mode}
+                data-status={item.status}
+                data-clipped={String(clipped)}
+                data-seam-logical-id={item.seamLogicalId ?? ""}
+                data-metrics-source={item.metricsSource}
+                data-src-box-x={srcBoxX.toFixed(3)}
+                data-src-box-y={srcBoxY.toFixed(3)}
+                data-src-box-w={srcBoxW.toFixed(3)}
+                data-src-box-h={srcBoxH.toFixed(3)}
+                onClick={() => onSelectRegion(item.id)}
+                title={item.expandable && item.translatedText ? item.translatedText : undefined}
+                className={`absolute appearance-none overflow-hidden border-0 p-0 text-left focus:outline-none ${
+                  selectedRegionId === item.id ? "ring-2 ring-sky-400" : ""
+                }`}
                 style={{
-                  position: "absolute",
-                  left: `${textOffsetX}px`,
-                  top: `${textOffsetY}px`,
-                  width: `${item.textAreaPx.width}px`,
-                  display: "block",
+                  left: `${left}px`,
+                  top: `${top}px`,
+                  width: `${width}px`,
+                  height: `${height}px`,
+                  backgroundColor: item.transientPatch
+                    ? "transparent"
+                    : item.mode === "bubble" && item.fillHex
+                      ? item.fillHex
+                      : "rgba(15, 23, 42, 0.88)",
+                  borderRadius:
+                    item.mode === "caption" ? `${Math.min(8, height / 4)}px` : undefined,
+                  color: item.inkHex,
+                  fontFamily: item.fontFamily,
+                  fontWeight: 600,
+                  fontSize: `${item.fontSizePx}px`,
+                  lineHeight: `${item.lineHeightPx}px`,
+                  textAlign: item.align,
                 }}
               >
-                {(() => {
-                  const counts = new Map<string, number>();
-                  return item.lines.map((line, lineIdx) => {
-                    const seen = (counts.get(line) ?? 0) + 1;
-                    counts.set(line, seen);
-                    return (
-                      <React.Fragment key={`${item.id}-${line}-${seen}`}>
-                        {lineIdx > 0 ? "\n" : null}
-                        <span className="block whitespace-pre">{line}</span>
-                      </React.Fragment>
-                    );
-                  });
-                })()}
-              </span>
-            </button>
+                <span
+                  style={{
+                    position: "absolute",
+                    left: `${textOffsetX}px`,
+                    top: `${textOffsetY}px`,
+                    width: `${item.textAreaPx.width}px`,
+                    display: "block",
+                  }}
+                >
+                  {(() => {
+                    const counts = new Map<string, number>();
+                    return item.lines.map((line, lineIdx) => {
+                      const seen = (counts.get(line) ?? 0) + 1;
+                      counts.set(line, seen);
+                      return (
+                        <React.Fragment key={`${item.id}-${line}-${seen}`}>
+                          {lineIdx > 0 ? "\n" : null}
+                          <span className="block whitespace-pre">{line}</span>
+                        </React.Fragment>
+                      );
+                    });
+                  })()}
+                </span>
+              </button>
+            </React.Fragment>
           );
         })}
       </div>

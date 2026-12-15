@@ -1,5 +1,6 @@
 import {
   buildEditKey,
+  type CacheStoreAdapter,
   type CacheStoreStats,
   createEditRecord,
   IndexedDbCacheStore,
@@ -12,7 +13,7 @@ import type {
   ReadingDirection,
   SeriesGlossary,
 } from "@manglify/shared/contracts";
-import type { RegionEditState } from "@manglify/shared/pipeline";
+import type { ChapterMetricsRecord, RegionEditState } from "@manglify/shared/pipeline";
 import type { WebSettingsState } from "./settings";
 
 export const WEB_CACHE_DB_NAME = "manglify-web-store";
@@ -112,19 +113,30 @@ export class WebWorkspaceDatabase {
   private readonly idbFactory: IDBFactory | null;
   private db: IDBDatabase | null = null;
   private readonly memoryFallback = new Map<string, Map<string, unknown>>();
-  readonly cacheStore: IndexedDbCacheStore | null;
+  readonly cacheStore: CacheStoreAdapter | null;
 
-  constructor(options: { indexedDB?: IDBFactory | undefined; cacheEnabled?: boolean } = {}) {
+  constructor(
+    options: {
+      indexedDB?: IDBFactory | undefined;
+      cacheEnabled?: boolean;
+      cacheStore?: CacheStoreAdapter | null | undefined;
+    } = {},
+  ) {
     const factory =
       options.indexedDB ?? (typeof globalThis !== "undefined" ? globalThis.indexedDB : undefined);
     this.idbFactory = factory ?? null;
-    this.cacheStore = factory
-      ? new IndexedDbCacheStore({
-          dbName: WEB_CACHE_DB_NAME,
-          indexedDB: factory,
-          enabled: options.cacheEnabled ?? true,
-        })
-      : null;
+    if (options.cacheStore !== undefined) {
+      this.cacheStore = options.cacheStore;
+      this.cacheStore?.setEnabled(options.cacheEnabled ?? true);
+    } else {
+      this.cacheStore = factory
+        ? new IndexedDbCacheStore({
+            dbName: WEB_CACHE_DB_NAME,
+            indexedDB: factory,
+            enabled: options.cacheEnabled ?? true,
+          })
+        : null;
+    }
   }
 
   private async getDb(): Promise<IDBDatabase | null> {
@@ -345,11 +357,38 @@ export class WebWorkspaceDatabase {
     await this.clearStore("glossaries");
   }
 
+  async saveChapterMetrics(metrics: Readonly<Record<string, ChapterMetricsRecord>>): Promise<void> {
+    await this.putRecord("settings", "chapterMetrics", {
+      key: "chapterMetrics",
+      value: structuredClone(metrics),
+    });
+  }
+
+  async loadChapterMetrics(): Promise<Record<string, ChapterMetricsRecord>> {
+    const rec = await this.getRecord<{
+      key: string;
+      value: Record<string, ChapterMetricsRecord>;
+    }>("settings", "chapterMetrics");
+    return rec?.value ? structuredClone(rec.value) : {};
+  }
+
+  async clearMetricsOnly(): Promise<void> {
+    this.getMemStore("settings").delete("chapterMetrics");
+    const db = await this.getDb();
+    if (!db) {
+      return;
+    }
+    const tx = db.transaction("settings", "readwrite");
+    tx.objectStore("settings").delete("chapterMetrics");
+    await idbDone(tx);
+  }
+
   async clearAllLocalData(): Promise<void> {
     await this.clearCacheOnly();
     await this.clearHistoryOnly();
     await this.clearEditsOnly();
     await this.clearGlossariesOnly();
+    await this.clearMetricsOnly();
     await this.clearCredentialsStore();
     await this.clearStore("settings");
   }

@@ -9,11 +9,13 @@ export default function PrivacyPage() {
     history,
     historyEnabled,
     glossaries,
+    chapterMetrics,
     updateHistoryEnabled,
     clearCacheData,
     clearHistoryData,
     clearEditsData,
     clearGlossaryData,
+    clearMetricsData,
     clearCredentialsData,
     clearAllLocalData,
   } = useWebWorkspace();
@@ -165,6 +167,16 @@ export default function PrivacyPage() {
           </button>
           <button
             type="button"
+            data-testid="privacy-clear-metrics"
+            onClick={() =>
+              void clearMetricsData().then(() => setStatusMsg("Cleared per-chapter metrics."))
+            }
+            className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 font-semibold hover:bg-slate-700"
+          >
+            Clear Chapter Metrics
+          </button>
+          <button
+            type="button"
             data-testid="privacy-clear-credentials"
             onClick={() =>
               void clearCredentialsData().then(() =>
@@ -189,6 +201,38 @@ export default function PrivacyPage() {
           >
             Clear All Local Data
           </button>
+        </div>
+
+        <div className="mt-4 rounded-xl border border-slate-800 bg-slate-950/60 p-3 text-xs text-slate-300">
+          <div className="font-semibold text-slate-200">
+            Sanitized Per-Chapter Metrics ({Object.keys(chapterMetrics).length} chapters)
+          </div>
+          {Object.keys(chapterMetrics).length === 0 ? (
+            <div className="mt-1 text-slate-400">No chapter metrics recorded yet.</div>
+          ) : (
+            <div className="mt-2 space-y-1">
+              {Object.values(chapterMetrics).map((rec) => (
+                <div
+                  key={rec.chapterId}
+                  className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-900 py-1"
+                >
+                  <span>
+                    {rec.chapterId} — {rec.pagesProcessed} pages · OCR{" "}
+                    {Math.round(rec.timingsMs.ocrMs)}ms · TR {Math.round(rec.timingsMs.translateMs)}
+                    ms · {rec.tokens.total} tok · {rec.retries} retries · hits {rec.cache.ocrHits}/
+                    {rec.cache.translationHits}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void clearMetricsData(rec.chapterId)}
+                    className="rounded border border-slate-700 px-2 py-0.5 text-[11px] hover:bg-slate-800"
+                  >
+                    Reset
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </section>
     </div>

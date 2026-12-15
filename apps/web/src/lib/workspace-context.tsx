@@ -14,12 +14,16 @@ import {
 } from "@manglify/shared/ai";
 import type { CacheStoreStats } from "@manglify/shared/cache";
 import type { Box, BubbleKind, EditTypography, ReadingDirection } from "@manglify/shared/contracts";
+import type { SfxPreference } from "@manglify/shared/layout";
 import {
+  type ChapterMetricsRecord,
   checkWorkerHealth,
   type PageJobProgress,
   type PagePipelineSettings,
   type RegionEditState,
+  recordPageSampleToChapterMetrics,
   requestWorkerOcr,
+  resetChapterMetrics,
   resolveOcrWorkerPolicy,
 } from "@manglify/shared/pipeline";
 import type React from "react";
@@ -105,6 +109,7 @@ interface WebWorkspaceContextValue {
   activeGlossary: WebGlossary;
   history: WebHistoryEntry[];
   historyEnabled: boolean;
+  chapterMetrics: Record<string, ChapterMetricsRecord>;
 
   archiveName: string;
   sourceKind: "images" | "folder" | "archive" | null;
@@ -208,6 +213,7 @@ interface WebWorkspaceContextValue {
   updateHistoryEnabled: (enabled: boolean) => void;
   updateAllowSeamNeighbors: (enabled: boolean) => Promise<void>;
   updateShowSfx: (enabled: boolean) => Promise<void>;
+  updateSfxPreference: (preference: SfxPreference) => Promise<void>;
   updateWorkerSettings: (
     patch: Omit<Partial<WebSettingsState["worker"]>, "options"> & {
       options?: Partial<WebSettingsState["worker"]["options"]>;
@@ -257,6 +263,7 @@ interface WebWorkspaceContextValue {
   clearHistoryData: () => Promise<void>;
   clearEditsData: () => Promise<void>;
   clearGlossaryData: () => Promise<void>;
+  clearMetricsData: (chapterId?: string) => Promise<void>;
   clearCredentialsData: () => Promise<void>;
   clearAllLocalData: () => Promise<void>;
   refreshStats: () => Promise<void>;
@@ -312,6 +319,7 @@ export function WebWorkspaceProvider({ children }: { children: React.ReactNode }
   const [activeSeriesId, setActiveSeriesId] = useState("default");
   const [history, setHistory] = useState<WebHistoryEntry[]>([]);
   const [historyEnabled, setHistoryEnabled] = useState(false);
+  const [chapterMetrics, setChapterMetrics] = useState<Record<string, ChapterMetricsRecord>>({});
 
   const [archiveName, setArchiveName] = useState("");
   const [sourceKind, setSourceKind] = useState<"images" | "folder" | "archive" | null>(null);
@@ -420,6 +428,7 @@ export function WebWorkspaceProvider({ children }: { children: React.ReactNode }
         loadedGlossaries = [def];
       }
       const loadedHistory = await db.listHistory();
+      const loadedMetrics = await db.loadChapterMetrics();
       const stats = await db.getCacheStats();
       const fontsReady = await waitForBundledFontsReady();
 
@@ -427,6 +436,7 @@ export function WebWorkspaceProvider({ children }: { children: React.ReactNode }
       setSettings(mgr.getState());
       setGlossaries(loadedGlossaries);
       setHistory(loadedHistory);
+      setChapterMetrics(loadedMetrics);
       setCacheStats(stats);
       setFontLoaded(fontsReady);
       setReady(true);
@@ -735,11 +745,14 @@ export function WebWorkspaceProvider({ children }: { children: React.ReactNode }
               if (controller.signal.aborted) break;
               const page = updated[i];
               if (!page) continue;
+              const primaryBudget =
+                settingsMgrRef.current?.getState().providers[deps.translation.primaryProviderId]
+                  ?.maxInputTokens;
               const { jobResult, nextRegions } = await runWebPageTranslation({
                 page,
                 getLivePage: () => pagesRef.current[i],
                 glossary: sharedGlossary,
-                contextWindow: buildPageContextWindow(updated, i),
+                contextWindow: buildPageContextWindow(updated, i, 3, primaryBudget),
                 pipelineSettings: deps,
                 db,
                 signal: controller.signal,
@@ -806,17 +819,42 @@ export function WebWorkspaceProvider({ children }: { children: React.ReactNode }
               ? cropBounds
               : undefined;
 
+          const primaryBudget =
+            settingsMgrRef.current?.getState().providers[deps.translation.primaryProviderId]
+              ?.maxInputTokens;
           const { jobResult, nextRegions } = await runWebPageTranslation({
             page,
             getLivePage: () => pagesRef.current[pageIdx],
             cropBounds: activeCrop,
             glossary: sharedGlossary,
-            contextWindow: buildPageContextWindow(pagesRef.current, pageIdx),
+            contextWindow: buildPageContextWindow(pagesRef.current, pageIdx, 3, primaryBudget),
             pipelineSettings: deps,
             db,
             signal: controller.signal,
             onProgress: (prog) => setProgress(prog),
           });
+          if (jobResult.metrics) {
+            const chapterKey = archiveName || "chapter";
+            setChapterMetrics((prev) => {
+              const nextMetrics = recordPageSampleToChapterMetrics(prev, {
+                chapterId: chapterKey,
+                decodeMs: 0,
+                ocrMs: jobResult.metrics?.ocrMs ?? 0,
+                translateMs: jobResult.metrics?.translateMs ?? 0,
+                renderMs: 0,
+                inputTokens: jobResult.metrics?.tokens.input ?? 0,
+                outputTokens: jobResult.metrics?.tokens.output ?? 0,
+                retries: jobResult.metrics?.retries ?? 0,
+                providerAcceptedCalls:
+                  jobResult.translationFromCache || jobResult.status !== "completed" ? 0 : 1,
+                cancelledOrSkippedJobs: jobResult.status === "cancelled" ? 1 : 0,
+                ocrCacheHit: jobResult.ocrFromCache,
+                translationCacheHit: jobResult.translationFromCache,
+              });
+              void db.saveChapterMetrics(nextMetrics);
+              return nextMetrics;
+            });
+          }
 
           if (jobResult.stale) {
             setLastError({ message: "Discarded stale response after source replacement." });
@@ -927,6 +965,7 @@ export function WebWorkspaceProvider({ children }: { children: React.ReactNode }
     [
       activeGlossary,
       activePageIndex,
+      archiveName,
       buildPipelineDeps,
       cropBounds,
       cropMode,
@@ -1613,6 +1652,14 @@ export function WebWorkspaceProvider({ children }: { children: React.ReactNode }
     [persistSettings],
   );
 
+  const updateSfxPreference = useCallback(
+    async (preference: SfxPreference) => {
+      settingsMgrRef.current?.setSfxPreference(preference);
+      await persistSettings();
+    },
+    [persistSettings],
+  );
+
   const updateWorkerSettings = useCallback(
     async (
       patch: Omit<Partial<WebSettingsState["worker"]>, "options"> & {
@@ -1931,6 +1978,18 @@ export function WebWorkspaceProvider({ children }: { children: React.ReactNode }
     setActiveSeriesId("default");
   }, []);
 
+  const clearMetricsData = useCallback(async (chapterId?: string) => {
+    setChapterMetrics((prev) => {
+      const next = resetChapterMetrics(prev, chapterId);
+      if (Object.keys(next).length === 0) {
+        void dbRef.current?.clearMetricsOnly();
+      } else {
+        void dbRef.current?.saveChapterMetrics(next);
+      }
+      return next;
+    });
+  }, []);
+
   const clearCredentialsData = useCallback(async () => {
     settingsMgrRef.current?.clearCredentials();
     await dbRef.current?.clearCredentialsStore();
@@ -1948,6 +2007,7 @@ export function WebWorkspaceProvider({ children }: { children: React.ReactNode }
     setGlossaries([def]);
     setActiveSeriesId("default");
     setHistory([]);
+    setChapterMetrics({});
     await refreshStats();
   }, [closeChapter, refreshStats]);
 
@@ -1961,6 +2021,7 @@ export function WebWorkspaceProvider({ children }: { children: React.ReactNode }
     activeGlossary,
     history,
     historyEnabled,
+    chapterMetrics,
     archiveName,
     sourceKind,
     pages,
@@ -2022,6 +2083,7 @@ export function WebWorkspaceProvider({ children }: { children: React.ReactNode }
     updateHistoryEnabled: setHistoryEnabled,
     updateAllowSeamNeighbors,
     updateShowSfx,
+    updateSfxPreference,
     updateWorkerSettings,
     setWorkerConsent,
     setWorkerToken,
@@ -2044,6 +2106,7 @@ export function WebWorkspaceProvider({ children }: { children: React.ReactNode }
     clearHistoryData,
     clearEditsData,
     clearGlossaryData,
+    clearMetricsData,
     clearCredentialsData,
     clearAllLocalData,
     refreshStats,

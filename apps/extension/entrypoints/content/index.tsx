@@ -1,5 +1,6 @@
 import "../../src/overlay.css";
 import type { Box, Cleaning, ReadingDirection, SourceLanguage } from "@manglify/shared/contracts";
+import { DEFAULT_SFX_PREFERENCE, type SfxPreference } from "@manglify/shared/layout";
 import type { PageJobProgress, PageRegionResult } from "@manglify/shared/pipeline";
 import { createRoot, type Root } from "react-dom/client";
 import { browser } from "wxt/browser";
@@ -63,7 +64,10 @@ export default defineContentScript({
     let sourceLang: SourceLanguage = bootstrapRes.sitePreference.sourceLang;
     let readingDirection: ReadingDirection = bootstrapRes.sitePreference.readingDirection;
     let cleaning: Cleaning = bootstrapRes.sitePreference.cleaning;
-    let showSfx = bootstrapRes.sitePreference.showSfx;
+    let sfxPreference: SfxPreference =
+      bootstrapRes.sitePreference.sfxPreference ??
+      (bootstrapRes.sitePreference.showSfx ? "caption" : DEFAULT_SFX_PREFERENCE);
+    let showSfx = sfxPreference !== "preserve";
     let fabPosition = bootstrapRes.sitePreference.fabPosition;
     let scope: TranslationScope = initialIntent?.scope ?? "page";
     let compareOriginal = false;
@@ -258,6 +262,7 @@ export default defineContentScript({
         cleaning,
         scope,
         showSfx,
+        sfxPreference,
         compareOriginal,
         inspectMode,
         drawerOpen,
@@ -344,7 +349,13 @@ export default defineContentScript({
           if (patch.readingDirection !== undefined) readingDirection = patch.readingDirection;
           if (patch.cleaning !== undefined) cleaning = patch.cleaning;
           if (patch.scope !== undefined) scope = patch.scope;
-          if (patch.showSfx !== undefined) showSfx = patch.showSfx;
+          if (patch.sfxPreference !== undefined) {
+            sfxPreference = patch.sfxPreference;
+            showSfx = sfxPreference !== "preserve";
+          } else if (patch.showSfx !== undefined) {
+            showSfx = patch.showSfx;
+            sfxPreference = showSfx ? "caption" : "preserve";
+          }
           if (patch.compareOriginal !== undefined) compareOriginal = patch.compareOriginal;
           if (patch.inspectMode !== undefined) inspectMode = patch.inspectMode;
           if (patch.drawerOpen !== undefined) drawerOpen = patch.drawerOpen;
@@ -354,7 +365,7 @@ export default defineContentScript({
             type: "content:saveSitePref",
             generation: currentSession.generation,
             origin,
-            patch: { sourceLang, readingDirection, cleaning, showSfx },
+            patch: { sourceLang, readingDirection, cleaning, showSfx, sfxPreference },
           });
         },
         onSaveFabPosition: (pos) => {

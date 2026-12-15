@@ -46,6 +46,7 @@ coverage/
 *.tsbuildinfo
 test-results/
 playwright-report/
+.benchmark-output/
 
 # OS / editor artifacts
 .DS_Store
