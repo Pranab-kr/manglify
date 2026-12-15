@@ -42,7 +42,13 @@ jobs:
         run: pnpm build
 
       - name: Verify ESM package exports
-        run: node --input-type=module -e "import * as root from './packages/shared/dist/index.js'; import * as contracts from './packages/shared/dist/contracts/index.js'; import * as ai from './packages/shared/dist/ai/index.js'; import * as cache from './packages/shared/dist/cache/index.js'; if (!root.parseOcrPage || !contracts.normalizeBox || !ai.translatePage || !cache.IndexedDbCacheStore) throw new Error('Missing expected exports');"
+        run: node --input-type=module -e "import * as root from './packages/shared/dist/index.js'; import * as contracts from './packages/shared/dist/contracts/index.js'; import * as ai from './packages/shared/dist/ai/index.js'; import * as cache from './packages/shared/dist/cache/index.js'; import * as pipeline from './packages/shared/dist/pipeline/index.js'; import * as layout from './packages/shared/dist/layout/index.js'; if (!root.parseOcrPage || !root.translateSource || !contracts.normalizeBox || !ai.translatePage || !ai.translateWithDirectVision || !cache.IndexedDbCacheStore || !pipeline.resolveSeamPair || !layout.buildPageRenderPlan) throw new Error('Missing expected exports');"
+
+      - name: Install Playwright Chromium for demo E2E
+        run: pnpm --filter @manglify/demo exec playwright install --with-deps chromium
+
+      - name: Run demo browser E2E tests
+        run: pnpm --filter @manglify/demo test:e2e
 
   ai-worker:
     name: AI worker checks

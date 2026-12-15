@@ -42,6 +42,8 @@ dist/
 .next/
 coverage/
 *.tsbuildinfo
+test-results/
+playwright-report/
 
 # OS / editor artifacts
 .DS_Store
