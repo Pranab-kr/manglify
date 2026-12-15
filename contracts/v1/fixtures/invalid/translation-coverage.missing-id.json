@@ -1,0 +1,34 @@
+{
+  "request": {
+    "pageId": "chapter-01-page-03",
+    "sourceLang": "ja",
+    "targetLang": "en",
+    "readingDirection": "rtl",
+    "lines": [
+      {
+        "id": "ja-b1",
+        "text": "今日の作戦を話そう！"
+      },
+      {
+        "id": "ja-b2",
+        "text": "時間が無いぞ、急げ！"
+      }
+    ],
+    "glossary": {
+      "seriesId": "series-01",
+      "terms": []
+    },
+    "context": []
+  },
+  "response": {
+    "lines": [
+      {
+        "id": "ja-b1",
+        "text": "Let's discuss today's operation!"
+      }
+    ],
+    "failures": [],
+    "providerId": "ollama-local",
+    "model": "qwen2.5:7b"
+  }
+}

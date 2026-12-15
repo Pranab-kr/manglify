@@ -1,0 +1,16 @@
+{
+  "lines": [
+    {
+      "id": "ja-b1",
+      "text": "Line 1"
+    }
+  ],
+  "failures": [
+    {
+      "id": "ja-b1",
+      "code": "missing"
+    }
+  ],
+  "providerId": "ollama-local",
+  "model": "qwen2.5:7b"
+}

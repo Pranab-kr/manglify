@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "device": "cpu",
+  "languages": ["ja", "ko", "zh"],
+  "pipelineVersion": "1.0.0",
+  "inpainting": false,
+  "limits": {
+    "maxBytes": 16777216,
+    "maxPixels": 32000000,
+    "maxConcurrent": 1,
+    "maxQueue": 2
+  }
+}

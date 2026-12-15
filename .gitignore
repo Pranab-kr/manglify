@@ -39,6 +39,7 @@ dist/
 .turbo/
 .next/
 coverage/
+*.tsbuildinfo
 
 # OS / editor artifacts
 .DS_Store

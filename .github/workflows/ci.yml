@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+jobs:
+  shared-core:
+    name: Shared core checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+          cache: pnpm
+
+      - name: Install dependencies from lockfile
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify contracts and fixtures
+        run: pnpm contracts:check
+
+      - name: Typecheck workspace
+        run: pnpm typecheck
+
+      - name: Lint and format check
+        run: pnpm lint
+
+      - name: Run unit tests
+        run: pnpm test
+
+      - name: Build packages
+        run: pnpm build
+
+      - name: Verify ESM package exports
+        run: node --input-type=module -e "import * as root from './packages/shared/dist/index.js'; import * as contracts from './packages/shared/dist/contracts/index.js'; import * as ai from './packages/shared/dist/ai/index.js'; import * as cache from './packages/shared/dist/cache/index.js'; if (!root.parseOcrPage || !contracts.normalizeBox || !ai.translatePage || !cache.IndexedDbCacheStore) throw new Error('Missing expected exports');"

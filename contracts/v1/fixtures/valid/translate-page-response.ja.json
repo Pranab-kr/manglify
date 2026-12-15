@@ -1,0 +1,15 @@
+{
+  "lines": [
+    {
+      "id": "ja-b1",
+      "text": "Let's discuss today's operation!"
+    },
+    {
+      "id": "ja-b2",
+      "text": "We're out of time, hurry!"
+    }
+  ],
+  "failures": [],
+  "providerId": "ollama-local",
+  "model": "qwen2.5:7b"
+}

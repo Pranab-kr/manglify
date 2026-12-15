@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "device": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "inpainting": {
+      "type": "boolean"
+    },
+    "languages": {
+      "items": {
+        "enum": ["ja", "ko", "zh"],
+        "type": "string"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "limits": {
+      "additionalProperties": false,
+      "properties": {
+        "maxBytes": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "type": "integer"
+        },
+        "maxConcurrent": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "type": "integer"
+        },
+        "maxPixels": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "type": "integer"
+        },
+        "maxQueue": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": ["maxBytes", "maxPixels", "maxConcurrent", "maxQueue"],
+      "type": "object"
+    },
+    "pipelineVersion": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "version": {
+      "const": 1,
+      "type": "number"
+    }
+  },
+  "required": ["version", "device", "languages", "pipelineVersion", "inpainting", "limits"],
+  "type": "object"
+}
