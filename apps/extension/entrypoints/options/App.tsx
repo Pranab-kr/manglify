@@ -124,7 +124,7 @@ export const OptionsApp: React.FC = () => {
     await loadState();
   }
 
-  async function saveWorker(requestBrowserPermission = false): Promise<void> {
+  async function saveWorker(requestBrowserPermission = false, skipReload = false): Promise<void> {
     if (!snapshot) return;
     const current = snapshot.worker;
     const res = await sendExtensionMessage({
@@ -147,7 +147,9 @@ export const OptionsApp: React.FC = () => {
       });
     }
     setStatusMsg("Saved OCR worker settings.");
-    await loadState();
+    if (!skipReload) {
+      await loadState();
+    }
   }
 
   async function saveWorkerToken(): Promise<void> {
@@ -424,7 +426,7 @@ export const OptionsApp: React.FC = () => {
                     : prev,
                 );
                 void (async () => {
-                  await saveWorker(false);
+                  await saveWorker(false, true);
                   await sendExtensionMessage({
                     type: checked ? "ui:requestOriginPermission" : "ui:revokeOriginPermission",
                     origin: workerUrl,

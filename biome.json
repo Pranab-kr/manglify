@@ -13,6 +13,8 @@
       "!**/.turbo",
       "!**/.wxt",
       "!**/.output",
+      "!**/.next",
+      "!**/next-env.d.ts",
       "!**/experiments",
       "!**/.venv",
       "!**/coverage",
