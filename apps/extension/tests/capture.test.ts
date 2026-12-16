@@ -16,6 +16,8 @@ import {
   computeElementContentRect,
   isReaderCandidate,
   ReaderScanner,
+  resolveImageSourceUrl,
+  selectNextAutoScrollTarget,
   selectViewportReaderTargets,
 } from "../src/scanner.js";
 
@@ -527,6 +529,83 @@ describe("Content discovery, filtering, bounded capture, and visible-area crop m
     const targets = selectViewportReaderTargets(scanned, (id) => scanner.getElementById(id), 900);
     expect(targets).toHaveLength(1);
     expect(targets[0]?.url).toContain("/2.jpg");
+    scanner.destroy();
+  });
+
+  it("prefers real data-src URL over lazy-load GIF placeholders and picks next visible/lookahead auto-scroll panel", () => {
+    document.body.innerHTML = `
+      <main>
+        <img id="lazy-panel" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" data-src="https://img01.manhwa.example/ch1/02.jpg" width="800" height="1400" />
+        <img id="panel-a" src="https://img01.manhwa.example/ch1/01.jpg" width="800" height="1000" />
+        <img id="panel-b" src="https://img01.manhwa.example/ch1/02.jpg" width="800" height="1000" />
+        <img id="panel-c" src="https://img01.manhwa.example/ch1/03.jpg" width="800" height="1000" />
+        <img id="panel-d" src="https://img01.manhwa.example/ch1/04.jpg" width="800" height="1000" />
+      </main>
+    `;
+    const lazy = document.getElementById("lazy-panel") as HTMLImageElement;
+    expect(resolveImageSourceUrl(lazy)).toBe("https://img01.manhwa.example/ch1/02.jpg");
+
+    const pa = document.getElementById("panel-a") as HTMLImageElement;
+    const pb = document.getElementById("panel-b") as HTMLImageElement;
+    const pc = document.getElementById("panel-c") as HTMLImageElement;
+    const pd = document.getElementById("panel-d") as HTMLImageElement;
+    // Viewport height = 900. panel-a is visible (0..1000), panel-b is just below (1000..2000),
+    // panel-c is further below (2000..3000), panel-d is way down (3000..4000).
+    lazy.remove();
+    pa.getBoundingClientRect = () => new DOMRect(0, 0, 800, 1000);
+    pb.getBoundingClientRect = () => new DOMRect(0, 1000, 800, 1000);
+    pc.getBoundingClientRect = () => new DOMRect(0, 2000, 800, 1000);
+    pd.getBoundingClientRect = () => new DOMRect(0, 3000, 800, 1000);
+
+    let scanned: import("../src/protocol.js").RegisteredImageDescriptor[] = [];
+    const scanner = new ReaderScanner(document, {
+      onScan: (imgs) => {
+        scanned = imgs;
+      },
+    });
+    scanner.scanNow();
+    expect(scanned).toHaveLength(4);
+    const [dA, dB, , dD] = scanned;
+
+    // 1. Nothing translated yet -> picks visible panel-a first
+    const first = selectNextAutoScrollTarget(
+      scanned,
+      (id) => scanner.getElementById(id),
+      { translatedIds: new Set(), failedIds: new Set() },
+      900,
+    );
+    expect(first?.id).toBe(dA?.id);
+
+    // 2. panel-a translated -> picks 1-panel lookahead panel-b (within 1.25x viewport below)
+    const lookahead = selectNextAutoScrollTarget(
+      scanned,
+      (id) => scanner.getElementById(id),
+      { translatedIds: new Set([dA?.id ?? ""]), failedIds: new Set() },
+      900,
+    );
+    expect(lookahead?.id).toBe(dB?.id);
+
+    // 3. panel-a & panel-b translated -> stops before panel-c (beyond lookahead distance!)
+    const paused = selectNextAutoScrollTarget(
+      scanned,
+      (id) => scanner.getElementById(id),
+      { translatedIds: new Set([dA?.id ?? "", dB?.id ?? ""]), failedIds: new Set() },
+      900,
+    );
+    expect(paused).toBeNull();
+
+    // 4. User scrolls far down to panel-d -> jumps straight to visible panel-d!
+    pa.getBoundingClientRect = () => new DOMRect(0, -3000, 800, 1000);
+    pb.getBoundingClientRect = () => new DOMRect(0, -2000, 800, 1000);
+    pc.getBoundingClientRect = () => new DOMRect(0, -1000, 800, 1000);
+    pd.getBoundingClientRect = () => new DOMRect(0, 0, 800, 1000);
+    const jumped = selectNextAutoScrollTarget(
+      scanned,
+      (id) => scanner.getElementById(id),
+      { translatedIds: new Set([dA?.id ?? ""]), failedIds: new Set() },
+      900,
+    );
+    expect(jumped?.id).toBe(dD?.id);
     scanner.destroy();
   });
 });

@@ -60,9 +60,19 @@ const STORAGE_METRICS_KEY = "manglify:chapter_metrics:v1";
 const DEFAULT_OCR_WORKER_URL = "http://127.0.0.1:8000";
 const DEFAULT_OCR_PIPELINE_VERSION = "2.2.0";
 const DEFAULT_MAX_IMAGE_RESPONSE_BYTES = 16 * 1024 * 1024;
-const ALLOWED_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/jpg", "image/webp"]);
+const ALLOWED_IMAGE_MIMES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/jpg",
+  "image/webp",
+  "image/avif",
+  "image/gif",
+  "image/bmp",
+]);
 
-function sniffImageMime(bytes: Uint8Array): "image/png" | "image/jpeg" | "image/webp" | null {
+export function sniffImageMime(
+  bytes: Uint8Array,
+): "image/png" | "image/jpeg" | "image/webp" | null {
   if (
     bytes.byteLength >= 8 &&
     bytes[0] === 0x89 &&
@@ -89,6 +99,80 @@ function sniffImageMime(bytes: Uint8Array): "image/png" | "image/jpeg" | "image/
     return "image/webp";
   }
   return null;
+}
+
+export function isTranscodableImageBytes(bytes: Uint8Array): boolean {
+  if (bytes.byteLength >= 6) {
+    // GIF87a / GIF89a
+    if (
+      bytes[0] === 0x47 &&
+      bytes[1] === 0x49 &&
+      bytes[2] === 0x46 &&
+      bytes[3] === 0x38 &&
+      (bytes[4] === 0x37 || bytes[4] === 0x39) &&
+      bytes[5] === 0x61
+    ) {
+      return true;
+    }
+  }
+  if (bytes.byteLength >= 2 && bytes[0] === 0x42 && bytes[1] === 0x4d) {
+    // BMP
+    return true;
+  }
+  if (
+    bytes.byteLength >= 12 &&
+    bytes[4] === 0x66 &&
+    bytes[5] === 0x74 &&
+    bytes[6] === 0x79 &&
+    bytes[7] === 0x70
+  ) {
+    // ISO BMFF (AVIF / HEIC / HEIF)
+    const brand = String.fromCharCode(
+      bytes[8] ?? 0,
+      bytes[9] ?? 0,
+      bytes[10] ?? 0,
+      bytes[11] ?? 0,
+    ).toLowerCase();
+    if (
+      brand === "avif" ||
+      brand === "avis" ||
+      brand === "mif1" ||
+      brand === "msf1" ||
+      brand === "heic" ||
+      brand === "heix"
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function isLikelyHtmlOrTextBytes(bytes: Uint8Array): boolean {
+  if (bytes.byteLength < 5) {
+    return false;
+  }
+  let start = 0;
+  while (
+    start < Math.min(bytes.byteLength, 32) &&
+    (bytes[start] === 0x20 ||
+      bytes[start] === 0x09 ||
+      bytes[start] === 0x0a ||
+      bytes[start] === 0x0d)
+  ) {
+    start += 1;
+  }
+  const sample = String.fromCharCode(
+    ...bytes.slice(start, Math.min(bytes.byteLength, start + 16)),
+  ).toLowerCase();
+  return (
+    sample.startsWith("<!doctype") ||
+    sample.startsWith("<html") ||
+    sample.startsWith("<head") ||
+    sample.startsWith("<body") ||
+    sample.startsWith("<svg") ||
+    sample.startsWith("<?xml") ||
+    sample.startsWith('{"error')
+  );
 }
 
 interface PersistedSettingsPayload {
@@ -414,12 +498,19 @@ async function readBoundedImageResponse(response: Response, maxBytes: number): P
   }
 
   const outHeaders = new Headers(response.headers);
-  if (needsMagicCheck) {
-    const sniffed = sniffImageMime(combined);
-    if (!sniffed) {
+  const sniffed = sniffImageMime(combined);
+  if (sniffed) {
+    // Always align Content-Type with true magic bytes (fixes CDNs serving WebP/PNG on .jpg URLs)
+    outHeaders.set("content-type", sniffed);
+  } else if (isLikelyHtmlOrTextBytes(combined)) {
+    throw new Error(
+      "Image server returned an HTML/text page instead of a comic image. Try reloading the page or using Select Region.",
+    );
+  } else if (needsMagicCheck) {
+    if (!isTranscodableImageBytes(combined)) {
       throw new Error(`Unsupported CDN image MIME type "${mime || "unknown"}".`);
     }
-    outHeaders.set("content-type", sniffed);
+    outHeaders.set("content-type", "application/octet-stream");
   } else if (mime === "image/jpg") {
     outHeaders.set("content-type", "image/jpeg");
   }

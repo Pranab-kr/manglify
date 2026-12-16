@@ -17,6 +17,12 @@ const NON_READER_TOKEN_RE =
   /(?:^|[\s_-])(avatar|icon|emoji|badge|favicon|logo|spinner|thumb)(?:$|[\s_-])/i;
 const BANNER_AD_TOKEN_RE =
   /(?:^|[\s_./-])(banner|advert|ads|sponsor|promo|affiliate|popup)(?:$|[\s_./-])/i;
+const PLACEHOLDER_URL_RE =
+  /(?:^data:image\/(?:svg\+xml|gif)[;,]|\/(?:loading|spinner|placeholder|blank|spacer|transparent|pixel|1x1)(?:[._-][a-z0-9]*)?\.(?:gif|png|jpg|jpeg|webp|svg)(?:[?#]|$))/i;
+
+function isPlaceholderImageUrl(url: string): boolean {
+  return PLACEHOLDER_URL_RE.test(url.trim().toLowerCase());
+}
 
 function getElementDimensions(el: Element): {
   renderedWidth: number;
@@ -64,7 +70,12 @@ export function resolveImageSourceUrl(el: HTMLImageElement | HTMLCanvasElement):
     el.getAttribute("data-src"),
     el.getAttribute("data-lazy-src"),
     el.getAttribute("data-original"),
+    el.getAttribute("data-url"),
   ];
+
+  let fallbackDataUrl: string | null = null;
+  let fallbackPlaceholder: string | null = null;
+  const base = globalThis.location?.href || "http://localhost/";
 
   for (const candidate of candidates) {
     const trimmed = candidate?.trim();
@@ -72,12 +83,20 @@ export function resolveImageSourceUrl(el: HTMLImageElement | HTMLCanvasElement):
       continue;
     }
     try {
-      const base = globalThis.location?.href || "http://localhost/";
-      const resolved = new URL(trimmed, base);
-      return resolved.toString();
+      const resolved = new URL(trimmed, base).toString();
+      if (isPlaceholderImageUrl(resolved)) {
+        fallbackPlaceholder ??= resolved;
+        continue;
+      }
+      if (resolved.startsWith("http://") || resolved.startsWith("https://")) {
+        return resolved;
+      }
+      if (resolved.startsWith("data:image/")) {
+        fallbackDataUrl ??= resolved;
+      }
     } catch {}
   }
-  return null;
+  return fallbackDataUrl ?? fallbackPlaceholder;
 }
 
 export function isReaderCandidate(el: Element, options: CandidateFilterOptions = {}): boolean {
@@ -104,7 +123,11 @@ export function isReaderCandidate(el: Element, options: CandidateFilterOptions =
       return false;
     }
     const lowerUrl = url.toLowerCase();
-    if (lowerUrl.endsWith(".svg") || lowerUrl.startsWith("data:image/svg+xml")) {
+    if (
+      lowerUrl.endsWith(".svg") ||
+      lowerUrl.startsWith("data:image/svg+xml") ||
+      isPlaceholderImageUrl(lowerUrl)
+    ) {
       return false;
     }
   }
@@ -181,6 +204,79 @@ export function selectViewportReaderTargets(
     return visible.slice(0, 4);
   }
   return nearest ? [nearest.desc] : descriptors.slice(0, 1);
+}
+
+export interface AutoScrollTargetState {
+  translatedIds: ReadonlySet<string>;
+  failedIds: ReadonlySet<string>;
+  inFlightId?: string | null | undefined;
+}
+
+/**
+ * Pick the next single untranslated panel for auto-translate-on-scroll:
+ * 1. Currently visible untranslated panel (top-to-bottom reading order).
+ * 2. The single immediate next panel below the viewport (within 1x viewport height below the fold)
+ *    so the next panel is ready before the reader finishes scrolling to it, without running ahead
+ *    into the rest of the chapter.
+ */
+export function selectNextAutoScrollTarget(
+  descriptors: readonly RegisteredImageDescriptor[],
+  getElement: (id: string) => HTMLElement | undefined,
+  state: AutoScrollTargetState,
+  viewportHeight = typeof window !== "undefined" ? window.innerHeight || 0 : 0,
+): RegisteredImageDescriptor | null {
+  if (descriptors.length === 0) {
+    return null;
+  }
+
+  const vh = viewportHeight > 0 ? viewportHeight : 900;
+  const lookaheadBottom = vh * 2;
+
+  const visibleCandidates: Array<{ desc: RegisteredImageDescriptor; top: number }> = [];
+  const belowFold: Array<{ desc: RegisteredImageDescriptor; top: number }> = [];
+
+  for (const desc of descriptors) {
+    const el = getElement(desc.id);
+    const rect = el ? el.getBoundingClientRect() : null;
+    const top = rect ? rect.top : desc.rect.y;
+    const height = rect && rect.height > 0 ? rect.height : desc.rect.height;
+    const bottom = top + height;
+    if (height <= 0) {
+      continue;
+    }
+
+    if (bottom > 24 && top < vh - 24) {
+      if (
+        !state.translatedIds.has(desc.id) &&
+        !state.failedIds.has(desc.id) &&
+        state.inFlightId !== desc.id
+      ) {
+        visibleCandidates.push({ desc, top });
+      }
+    } else if (top >= vh - 24 && top < lookaheadBottom) {
+      belowFold.push({ desc, top });
+    }
+  }
+
+  if (visibleCandidates.length > 0) {
+    visibleCandidates.sort((a, b) => a.top - b.top);
+    return visibleCandidates[0]?.desc ?? null;
+  }
+
+  if (belowFold.length > 0) {
+    belowFold.sort((a, b) => a.top - b.top);
+    const immediateNext = belowFold[0]?.desc;
+    if (
+      immediateNext &&
+      !state.translatedIds.has(immediateNext.id) &&
+      !state.failedIds.has(immediateNext.id) &&
+      state.inFlightId !== immediateNext.id
+    ) {
+      return immediateNext;
+    }
+  }
+
+  return null;
 }
 
 export function computeElementContentRect(el: HTMLElement): ContentRectResult {

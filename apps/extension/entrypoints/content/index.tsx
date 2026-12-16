@@ -28,6 +28,7 @@ import type {
 import {
   computeElementContentRect,
   ReaderScanner,
+  selectNextAutoScrollTarget,
   selectViewportReaderTargets,
 } from "../../src/scanner.js";
 
@@ -77,6 +78,7 @@ export default defineContentScript({
     let compareOriginal = false;
     let inspectMode = initialIntent?.openInspect ?? false;
     let drawerOpen = true;
+    let autoScrollTranslate = Boolean(initialIntent?.autoTranslate && scope !== "region");
     let manualSelection: Box = { x: 0.12, y: 0.12, width: 0.5, height: 0.35 };
     let progress: PageJobProgress | null = null;
     let errorNotice: OverlayErrorNotice | null = null;
@@ -87,7 +89,12 @@ export default defineContentScript({
       string,
       { generation: number; regions: PageRegionResult[] }
     >();
+    const failedSourceIds = new Set<string>();
     const editRevisions = new Map<string, number>();
+    let inFlightSourceId: string | null = null;
+    let translateLoopActive = false;
+    let scrollDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+    let destroyed = false;
 
     // Call runtime.getURL with the exact web_accessible_resources path so Chrome MV3
     // returns the dynamic URL when use_dynamic_url: true is enabled.
@@ -118,54 +125,82 @@ export default defineContentScript({
       return entries;
     }
 
-    async function runTranslate(): Promise<void> {
-      errorNotice = null;
-      const targets =
-        scope === "chapter"
-          ? latestDescriptors
-          : scope === "region"
-            ? selectViewportReaderTargets(latestDescriptors, (id) =>
-                scanner.getElementById(id),
-              ).slice(0, 1)
-            : selectViewportReaderTargets(latestDescriptors, (id) => scanner.getElementById(id));
+    const BLOCKING_AUTO_SCROLL_CODES = new Set([
+      "cdn_permission_denied",
+      "worker_blocked",
+      "provider_blocked",
+      "unauthorized",
+      "tab_not_activated",
+      "stale_generation",
+      "stale_session",
+    ]);
 
-      if (targets.length === 0) {
-        errorNotice = {
-          code: "no_reader_images",
-          message:
-            "No manga images were found on this page yet. Scroll to a comic image and click Translate again.",
-        };
-        render();
-        return;
+    function getTranslatedIdsForCurrentGen(): Set<string> {
+      const ids = new Set<string>();
+      for (const [id, entry] of resultsBySourceId.entries()) {
+        if (entry.generation === currentSession.generation) {
+          ids.add(id);
+        }
+      }
+      return ids;
+    }
+
+    async function translateTarget(
+      target: RegisteredImageDescriptor,
+      options: { manual: boolean },
+    ): Promise<"completed" | "failed" | "blocked" | "cancelled" | "skipped"> {
+      if (destroyed) return "skipped";
+      const el = scanner.getElementById(target.id);
+      if (!el) return "skipped";
+
+      // If a lazy-loaded image hasn't decoded yet during auto-scroll, wait for its load event
+      if (
+        !options.manual &&
+        el instanceof HTMLImageElement &&
+        el.naturalWidth === 0 &&
+        target.sameOrigin
+      ) {
+        return "skipped";
       }
 
-      for (const target of targets) {
-        const el = scanner.getElementById(target.id);
-        if (!el) continue;
+      const targetW = Math.max(1, target.naturalWidth || target.width);
+      const targetH = Math.max(1, target.naturalHeight || target.height);
+      const effectiveReadingDirection: ReadingDirection =
+        readingDirection === "rtl" && (targetH / targetW >= 1.75 || latestDescriptors.length >= 4)
+          ? "vertical-strip"
+          : readingDirection;
 
-        const targetW = Math.max(1, target.naturalWidth || target.width);
-        const targetH = Math.max(1, target.naturalHeight || target.height);
-        const effectiveReadingDirection: ReadingDirection =
-          readingDirection === "rtl" && (targetH / targetW >= 1.75 || latestDescriptors.length >= 4)
-            ? "vertical-strip"
-            : readingDirection;
+      inFlightSourceId = target.id;
+      progress = {
+        sourceId: target.id,
+        generation: currentSession.generation,
+        stage: "recognizing",
+        totalRegions: 0,
+        completedRegions: 0,
+        failedRegions: 0,
+      };
+      render();
 
-        progress = {
-          sourceId: target.id,
-          generation: currentSession.generation,
-          stage: "recognizing",
-          totalRegions: 0,
-          completedRegions: 0,
-          failedRegions: 0,
-        };
-        render();
-
+      try {
         const captureRes = await captureElementPixels(el, {
           pageOrigin: origin,
           cropBounds: scope === "region" ? manualSelection : undefined,
         });
 
-        if (captureRes.status === "restricted_tainted" || captureRes.status === "unsupported") {
+        // For cross-origin lazy images that haven't decoded in the DOM yet, let the background
+        // CDN fetcher download the registered URL directly instead of failing on naturalWidth=0.
+        const useBackgroundCdnFallback =
+          captureRes.status === "unsupported" &&
+          !target.sameOrigin &&
+          (target.url.startsWith("http://") || target.url.startsWith("https://"));
+
+        if (
+          !useBackgroundCdnFallback &&
+          (captureRes.status === "restricted_tainted" || captureRes.status === "unsupported")
+        ) {
+          if (!options.manual && el instanceof HTMLImageElement && el.naturalWidth === 0) {
+            return "skipped";
+          }
           errorNotice = { code: captureRes.status, message: captureRes.message };
           progress = {
             sourceId: target.id,
@@ -176,8 +211,9 @@ export default defineContentScript({
             failedRegions: 0,
             message: captureRes.message,
           };
+          failedSourceIds.add(target.id);
           render();
-          continue;
+          return "failed";
         }
 
         const res = await sendExtensionMessage({
@@ -203,16 +239,138 @@ export default defineContentScript({
           cleaning,
         });
 
-        handleJobResponse(
-          res,
-          target.id,
-          captureRes.status === "needs_background_cdn" ? captureRes.origin : undefined,
-        );
+        const cdnHint =
+          captureRes.status === "needs_background_cdn"
+            ? captureRes.origin
+            : !target.sameOrigin
+              ? target.origin
+              : undefined;
+        handleJobResponse(res, target.id, cdnHint);
 
-        // Stop immediately when blocked on missing CDN/worker/provider permissions
         if (!res.ok) {
-          break;
+          if (BLOCKING_AUTO_SCROLL_CODES.has(res.code)) {
+            autoScrollTranslate = false;
+            render();
+            return "blocked";
+          }
+          failedSourceIds.add(target.id);
+          return "failed";
         }
+        if (res.kind === "jobResult") {
+          if (res.result.status === "cancelled") {
+            return "cancelled";
+          }
+          if (res.result.status === "failed" || res.result.error) {
+            failedSourceIds.add(target.id);
+            return "failed";
+          }
+        }
+        failedSourceIds.delete(target.id);
+        return "completed";
+      } finally {
+        if (inFlightSourceId === target.id) {
+          inFlightSourceId = null;
+        }
+      }
+    }
+
+    async function pumpAutoScrollTranslate(): Promise<void> {
+      if (
+        destroyed ||
+        !autoScrollTranslate ||
+        scope !== "page" ||
+        translateLoopActive ||
+        inFlightSourceId !== null
+      ) {
+        return;
+      }
+      translateLoopActive = true;
+      try {
+        while (!destroyed && autoScrollTranslate && scope === "page") {
+          const translatedIds = getTranslatedIdsForCurrentGen();
+          const nextTarget = selectNextAutoScrollTarget(
+            latestDescriptors,
+            (id) => scanner.getElementById(id),
+            {
+              translatedIds,
+              failedIds: failedSourceIds,
+              inFlightId: inFlightSourceId,
+            },
+          );
+          if (!nextTarget) {
+            break;
+          }
+          const outcome = await translateTarget(nextTarget, { manual: false });
+          if (outcome === "blocked" || outcome === "cancelled" || outcome === "skipped") {
+            break;
+          }
+        }
+      } finally {
+        translateLoopActive = false;
+      }
+    }
+
+    function scheduleAutoScrollPump(delayMs = 180): void {
+      if (destroyed || !autoScrollTranslate || scope !== "page") {
+        return;
+      }
+      if (scrollDebounceTimer !== null) {
+        clearTimeout(scrollDebounceTimer);
+      }
+      scrollDebounceTimer = setTimeout(() => {
+        scrollDebounceTimer = null;
+        void pumpAutoScrollTranslate();
+      }, delayMs);
+    }
+
+    async function runTranslate(): Promise<void> {
+      errorNotice = null;
+      if (scope === "page") {
+        autoScrollTranslate = true;
+      } else if (scope === "region") {
+        autoScrollTranslate = false;
+      }
+
+      const targets =
+        scope === "chapter"
+          ? latestDescriptors
+          : scope === "region"
+            ? selectViewportReaderTargets(latestDescriptors, (id) =>
+                scanner.getElementById(id),
+              ).slice(0, 1)
+            : selectViewportReaderTargets(latestDescriptors, (id) => scanner.getElementById(id));
+
+      if (targets.length === 0) {
+        errorNotice = {
+          code: "no_reader_images",
+          message:
+            "No manga images were found on this page yet. Scroll to a comic image and click Translate again.",
+        };
+        render();
+        return;
+      }
+
+      // Manual Translate explicitly clears prior failures on the requested targets so user can retry
+      for (const t of targets) {
+        failedSourceIds.delete(t.id);
+      }
+
+      translateLoopActive = true;
+      try {
+        for (const target of targets) {
+          if (destroyed) break;
+          const outcome = await translateTarget(target, { manual: true });
+          if (outcome === "blocked" || outcome === "cancelled") {
+            return;
+          }
+        }
+      } finally {
+        translateLoopActive = false;
+      }
+
+      // Immediately prefetch the single next panel below the fold if Auto Scroll is active
+      if (autoScrollTranslate && scope === "page") {
+        void pumpAutoScrollTranslate();
       }
     }
 
@@ -292,6 +450,7 @@ export default defineContentScript({
         compareOriginal,
         inspectMode,
         drawerOpen,
+        autoScrollTranslate,
         fabPosition,
         progress,
         pages: buildPages(),
@@ -304,6 +463,11 @@ export default defineContentScript({
           void runTranslate();
         },
         onCancel: () => {
+          autoScrollTranslate = false;
+          if (scrollDebounceTimer !== null) {
+            clearTimeout(scrollDebounceTimer);
+            scrollDebounceTimer = null;
+          }
           void sendExtensionMessage({
             type: "content:cancelJob",
             generation: currentSession.generation,
@@ -385,6 +549,13 @@ export default defineContentScript({
           if (patch.compareOriginal !== undefined) compareOriginal = patch.compareOriginal;
           if (patch.inspectMode !== undefined) inspectMode = patch.inspectMode;
           if (patch.drawerOpen !== undefined) drawerOpen = patch.drawerOpen;
+          if (patch.autoScrollTranslate !== undefined) {
+            autoScrollTranslate = patch.autoScrollTranslate;
+            if (autoScrollTranslate && scope === "page") {
+              failedSourceIds.clear();
+              scheduleAutoScrollPump(60);
+            }
+          }
           if (patch.manualSelection !== undefined) manualSelection = patch.manualSelection;
           render();
           void sendExtensionMessage({
@@ -551,15 +722,24 @@ export default defineContentScript({
           generation: currentSession.generation,
           origin,
           images,
+        }).then(() => {
+          if (autoScrollTranslate && scope === "page") {
+            scheduleAutoScrollPump(160);
+          }
         });
         render();
       },
       onNodeRecycled: (previousId) => {
         resultsBySourceId.delete(previousId);
+        failedSourceIds.delete(previousId);
         render();
+        if (autoScrollTranslate && scope === "page") {
+          scheduleAutoScrollPump(120);
+        }
       },
       onSpaNavigation: () => {
         resultsBySourceId.clear();
+        failedSourceIds.clear();
         progress = null;
         visibleCapturePreview = null;
         void sendExtensionMessage({
@@ -578,10 +758,31 @@ export default defineContentScript({
             if (res.ok && res.kind === "tabState") {
               currentSession = res.session;
             }
+            scanner.scanNow();
             render();
+            if (autoScrollTranslate && scope === "page") {
+              scheduleAutoScrollPump(180);
+            }
           });
       },
     });
+
+    const onViewportScrollOrResize = (): void => {
+      if (autoScrollTranslate && scope === "page") {
+        scheduleAutoScrollPump(180);
+      }
+    };
+    const onDocumentImageLoad = (ev: Event): void => {
+      if (ev.target instanceof HTMLImageElement) {
+        scanner.scanNow();
+        if (autoScrollTranslate && scope === "page") {
+          scheduleAutoScrollPump(160);
+        }
+      }
+    };
+    window.addEventListener("scroll", onViewportScrollOrResize, { passive: true, capture: true });
+    window.addEventListener("resize", onViewportScrollOrResize, { passive: true });
+    document.addEventListener("load", onDocumentImageLoad, true);
 
     scanner.observe();
     scanner.scanNow();
@@ -615,6 +816,15 @@ export default defineContentScript({
     window.addEventListener("pagehide", onPageHide);
 
     function destroyAll(): void {
+      destroyed = true;
+      autoScrollTranslate = false;
+      if (scrollDebounceTimer !== null) {
+        clearTimeout(scrollDebounceTimer);
+        scrollDebounceTimer = null;
+      }
+      window.removeEventListener("scroll", onViewportScrollOrResize, true);
+      window.removeEventListener("resize", onViewportScrollOrResize);
+      document.removeEventListener("load", onDocumentImageLoad, true);
       window.removeEventListener("pagehide", onPageHide);
       browser.runtime.onMessage.removeListener(messageListener);
       scanner.destroy();

@@ -239,6 +239,21 @@ test.describe("Manglify built Chrome MV3 extension E2E", () => {
         return;
       }
 
+      if (url.pathname === "/strip") {
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+        res.end(`<!doctype html>
+          <html>
+            <body style="margin:0;padding:0;background:#111;">
+              <main style="display:flex;flex-direction:column;align-items:center;">
+                <img id="panel-1" src="/ja.png" style="width:600px;height:1000px;display:block;" />
+                <img id="panel-2" src="/ko.png" style="width:600px;height:1000px;display:block;" />
+                <img id="panel-3" src="/zh.png" style="width:600px;height:1000px;display:block;" />
+              </main>
+            </body>
+          </html>`);
+        return;
+      }
+
       const routeImg =
         url.pathname === "/ko"
           ? "/ko.png"
@@ -477,6 +492,32 @@ test.describe("Manglify built Chrome MV3 extension E2E", () => {
         readerPage.locator('[data-manglify-root="true"] [data-testid="overlay-progress"]'),
       ).toContainText("Stage: cancelled");
       releaseDelayedLlm();
+
+      // Test Auto-Translate on Scroll across a 3-panel vertical strip
+      await readerPage.setViewportSize({ width: 900, height: 800 });
+      await readerPage.goto(`http://127.0.0.1:${sitePort}/strip`);
+      await grantActiveTabAndGetTabId(readerPage, `http://127.0.0.1:${sitePort}/strip`);
+      await popupPage.goto(`chrome-extension://${extensionId}/popup.html?tabId=${targetTabId}`);
+      await popupPage.getByTestId("popup-translate-page").click();
+      await readerPage.bringToFront();
+
+      // Panel 1 (visible) and Panel 2 (immediate lookahead) translate automatically
+      await expect(
+        readerPage.locator('[data-manglify-root="true"] [data-region-id="img-1::b1"]'),
+      ).toBeVisible();
+      await expect(
+        readerPage.locator('[data-manglify-root="true"] [data-region-id="img-2::b1"]'),
+      ).toBeVisible();
+      // Panel 3 (far below fold at y=2000) has NOT been translated yet
+      await expect(
+        readerPage.locator('[data-manglify-root="true"] [data-region-id="img-3::b1"]'),
+      ).toHaveCount(0);
+
+      // Scroll down to Panel 3 -> auto-translates without clicking Translate again!
+      await readerPage.evaluate(() => window.scrollTo(0, 1950));
+      await expect(
+        readerPage.locator('[data-manglify-root="true"] [data-region-id="img-3::b1"]'),
+      ).toBeVisible();
 
       // Test Denied cross-origin CDN page leaves original visible and makes ZERO extension CDN requests
       await readerPage.goto(`http://127.0.0.1:${sitePort}/cdn`);

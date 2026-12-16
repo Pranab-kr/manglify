@@ -34,15 +34,20 @@ import {
 import {
   base64ToBytes,
   bytesToBase64,
+  computeBoundedCaptureDimensions,
   cropCapturedImageBytes,
   decodeDataUrlToBytes,
   MAX_CAPTURE_BYTES,
+  MAX_CAPTURE_PIXELS,
 } from "./capture.js";
 import {
+  isLikelyHtmlOrTextBytes,
+  isTranscodableImageBytes,
   isTrustedExtensionPageSender,
   normalizeOrigin,
   originToHostPermissionPattern,
   type PermissionRegistry,
+  sniffImageMime,
   validateContentSender,
   validateRegisteredImageUrl,
 } from "./permissions.js";
@@ -593,6 +598,9 @@ export class BackgroundOrchestrator {
     );
     const res = await guardedFetch(parsedUrl.toString(), {
       method: "GET",
+      headers: {
+        Accept: "image/webp,image/png,image/jpeg,*/*;q=0.5",
+      },
       ...(signal ? { signal } : {}),
     });
     if (!res.ok) {
@@ -604,6 +612,65 @@ export class BackgroundOrchestrator {
       throw new Error(`Registered image fetch failed with HTTP ${res.status}.`);
     }
     const contentType = res.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() ?? "";
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    const sniffed = sniffImageMime(bytes);
+    if (sniffed) {
+      return {
+        bytes,
+        mimeType: sniffed,
+        width: Math.max(1, descriptor.naturalWidth || descriptor.width),
+        height: Math.max(1, descriptor.naturalHeight || descriptor.height),
+      };
+    }
+
+    if (isLikelyHtmlOrTextBytes(bytes)) {
+      throw new Error(
+        "Image server returned an HTML/text page instead of a comic image. Try reloading the page or using Select Region.",
+      );
+    }
+
+    const needsTranscode =
+      isTranscodableImageBytes(bytes) ||
+      contentType === "image/avif" ||
+      contentType === "image/gif" ||
+      contentType === "image/bmp";
+    if (needsTranscode) {
+      if (typeof createImageBitmap !== "function" || typeof OffscreenCanvas === "undefined") {
+        throw new Error(
+          `Image format (${contentType || "AVIF/GIF/BMP"}) could not be converted to PNG in this environment.`,
+        );
+      }
+      const copy = new Uint8Array(bytes.byteLength);
+      copy.set(bytes);
+      const bitmap = await createImageBitmap(
+        new Blob([copy], { type: contentType || "image/avif" }),
+      );
+      try {
+        const plan = computeBoundedCaptureDimensions(
+          bitmap.width,
+          bitmap.height,
+          undefined,
+          MAX_CAPTURE_PIXELS,
+        );
+        const canvas = new OffscreenCanvas(plan.targetWidth, plan.targetHeight);
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          throw new Error("Unable to acquire 2D canvas context to convert image.");
+        }
+        ctx.drawImage(bitmap, 0, 0, plan.targetWidth, plan.targetHeight);
+        const pngBlob = await canvas.convertToBlob({ type: "image/png" });
+        const pngBytes = new Uint8Array(await pngBlob.arrayBuffer());
+        return {
+          bytes: pngBytes,
+          mimeType: "image/png",
+          width: Math.max(1, descriptor.naturalWidth || bitmap.width),
+          height: Math.max(1, descriptor.naturalHeight || bitmap.height),
+        };
+      } finally {
+        bitmap.close();
+      }
+    }
+
     const mimeType: "image/png" | "image/jpeg" | "image/webp" =
       contentType === "image/jpeg" || contentType === "image/jpg"
         ? "image/jpeg"
@@ -613,7 +680,6 @@ export class BackgroundOrchestrator {
             ? "image/png"
             : inferImageMimeFromUrl(descriptor.url);
 
-    const bytes = new Uint8Array(await res.arrayBuffer());
     return {
       bytes,
       mimeType,

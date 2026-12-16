@@ -59,6 +59,7 @@ export interface OverlayControllerProps {
   compareOriginal: boolean;
   inspectMode: boolean;
   drawerOpen: boolean;
+  autoScrollTranslate?: boolean | undefined;
   fabPosition: { x: number; y: number };
   progress: PageJobProgress | null;
   pages: OverlayPageEntry[];
@@ -85,6 +86,7 @@ export interface OverlayControllerProps {
         | "compareOriginal"
         | "inspectMode"
         | "drawerOpen"
+        | "autoScrollTranslate"
         | "manualSelection"
       >
     >,
@@ -243,7 +245,7 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
     }
 
     if (typeof window !== "undefined") {
-      window.addEventListener("scroll", schedule, { passive: true });
+      window.addEventListener("scroll", schedule, { passive: true, capture: true });
       window.addEventListener("resize", schedule, { passive: true });
       window.addEventListener("orientationchange", schedule);
       window.visualViewport?.addEventListener("resize", schedule);
@@ -268,7 +270,7 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
       resizeObserver?.disconnect();
       intersectionObserver?.disconnect();
       if (typeof window !== "undefined") {
-        window.removeEventListener("scroll", schedule);
+        window.removeEventListener("scroll", schedule, true);
         window.removeEventListener("resize", schedule);
         window.removeEventListener("orientationchange", schedule);
         window.visualViewport?.removeEventListener("resize", schedule);
@@ -1005,6 +1007,21 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
               }}
             >
               {props.inspectMode ? "Inspect: ON" : "Inspect"}
+            </button>
+            <button
+              type="button"
+              data-testid="auto-scroll-toggle-btn"
+              aria-pressed={Boolean(props.autoScrollTranslate)}
+              onClick={() =>
+                props.onChangeProps({ autoScrollTranslate: !props.autoScrollTranslate })
+              }
+              style={{
+                ...btnSmallStyle,
+                background: props.autoScrollTranslate ? "#047857" : "#1e293b",
+                borderColor: props.autoScrollTranslate ? "#10b981" : "#475569",
+              }}
+            >
+              {props.autoScrollTranslate ? "Auto Scroll: ON" : "Auto Scroll: OFF"}
             </button>
           </div>
 

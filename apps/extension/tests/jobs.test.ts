@@ -789,4 +789,161 @@ describe("Extension job lifecycle, restart recovery, and paired PC routing", () 
     expect(postRevokeRes.status).toBe("blocked");
     expect(pairedFetch.mock.calls.length).toBe(callsBeforeRevoke);
   });
+
+  it("sniffs true magic bytes for mislabeled CDN images (e.g. WebP served as image/jpeg) so OCR worker never gets HTTP 415", async () => {
+    const webpBytes = new Uint8Array([
+      0x52, 0x49, 0x46, 0x46, 0x18, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38,
+      0x20,
+    ]);
+    let seenOcrContentType: string | null = null;
+    let ocrCalls = 0;
+
+    const mockFetch = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      if (url === "https://img01.manhwa.example/ch1/02.jpg") {
+        // Mislabeled: .jpg URL with Content-Type: image/jpeg, but actual bytes are WebP!
+        return new Response(webpBytes, {
+          status: 200,
+          headers: { "content-type": "image/jpeg" },
+        });
+      }
+      if (url === "https://img01.manhwa.example/ch1/03.jpg") {
+        // Hotlink HTML error page disguised as image/jpeg
+        return new Response("<!doctype html><html>blocked</html>", {
+          status: 200,
+          headers: { "content-type": "image/jpeg" },
+        });
+      }
+      if (url.includes("/api/v1/ocr")) {
+        ocrCalls += 1;
+        seenOcrContentType = new Headers(init?.headers).get("content-type");
+        return new Response(
+          JSON.stringify({
+            version: 1,
+            width: 800,
+            height: 1200,
+            pipelineVersion: "2.2.0",
+            detectedLanguage: "ko",
+            bubbles: [
+              {
+                id: "b1",
+                textBox: { x: 0.2, y: 0.2, width: 0.3, height: 0.2 },
+                innerBox: { x: 0.2, y: 0.2, width: 0.3, height: 0.2 },
+                kind: "speech",
+                vertical: false,
+                sourceText: "안녕",
+                confidence: 0.96,
+                fillHex: "#FFFFFF",
+              },
+            ],
+            patches: [],
+            timingMs: 12,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          id: "chat-mislabeled",
+          model: "qwen2.5:7b",
+          choices: [
+            {
+              index: 0,
+              message: {
+                role: "assistant",
+                content: JSON.stringify({
+                  lines: [{ id: "img-webp-as-jpg::b1", text: "Hello" }],
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+
+    browserApi.grantedOrigins.add("https://img01.manhwa.example/*");
+    await registry.grantCdnAccess("https://img01.manhwa.example", false);
+    await registry.setWorkerConfig({
+      baseUrl: "http://127.0.0.1:8000",
+      route: "loopback",
+      pipelineVersion: "2.2.0",
+      options: { sourceLang: "auto", readingDirection: "vertical-strip", cleaning: "solid" },
+      consentGranted: true,
+    });
+    await registry.setProviderConfig({
+      id: "ollama",
+      revision: 1,
+      baseUrl: "http://127.0.0.1:11434/v1",
+      model: "qwen2.5:7b",
+      route: "loopback",
+      mode: "text",
+      jsonMode: "auto",
+      timeoutMs: 10_000,
+      maxConcurrency: 1,
+    });
+    await registry.setProviderConsent("ollama", { allowVision: false, revoked: false });
+    await registry.updateTranslationSettings({ primaryProviderId: "ollama" });
+
+    const orchestrator = new BackgroundOrchestrator({
+      browserApi,
+      registry,
+      cacheStore,
+      fetchImpl: mockFetch,
+    });
+    await orchestrator.init();
+    const session = await orchestrator.activateTab(1, {
+      origin: "https://manhwa.example",
+      activatedBy: "action",
+    });
+
+    orchestrator.registerImages(1, 0, session.generation, [
+      {
+        id: "img-webp-as-jpg",
+        url: "https://img01.manhwa.example/ch1/02.jpg",
+        origin: "https://img01.manhwa.example",
+        sameOrigin: false,
+        width: 800,
+        height: 1200,
+        naturalWidth: 800,
+        naturalHeight: 1200,
+        rect: { x: 0, y: 0, width: 800, height: 1200 },
+        sourceKind: "img",
+      },
+      {
+        id: "img-html-as-jpg",
+        url: "https://img01.manhwa.example/ch1/03.jpg",
+        origin: "https://img01.manhwa.example",
+        sameOrigin: false,
+        width: 800,
+        height: 1200,
+        naturalWidth: 800,
+        naturalHeight: 1200,
+        rect: { x: 0, y: 1200, width: 800, height: 1200 },
+        sourceKind: "img",
+      },
+    ]);
+
+    const okRes = await orchestrator.startTranslationJob({
+      tabId: 1,
+      frameId: 0,
+      generation: session.generation,
+      scope: "page",
+      imageId: "img-webp-as-jpg",
+    });
+    expect(okRes.status).toBe("completed");
+    expect(seenOcrContentType).toBe("image/webp");
+    expect(ocrCalls).toBe(1);
+
+    // HTML disguised as image/jpeg must be rejected before hitting OCR worker
+    const htmlRes = await orchestrator.startTranslationJob({
+      tabId: 1,
+      frameId: 0,
+      generation: session.generation,
+      scope: "page",
+      imageId: "img-html-as-jpg",
+    });
+    expect(htmlRes.status).toBe("blocked");
+    expect(ocrCalls).toBe(1);
+  });
 });
