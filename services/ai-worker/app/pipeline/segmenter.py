@@ -141,17 +141,18 @@ def _split_joined_bubble_lobe(
 ) -> tuple[np.ndarray, np.ndarray | None]:
     """Split figure-8 / overlapping double bubbles at a pinched neck via watershed."""
     mh, mw = comp_mask.shape[:2]
-    if mh < 32 or mw < 32:
+    if mh < 32 or mw < 32 or not np.any(comp_mask == 0):
         return comp_mask, None
 
     dist = cv2.distanceTransform(comp_mask.astype(np.uint8), cv2.DIST_L2, 5)
-    max_dist = float(np.max(dist))
-    if max_dist < 18.0:
+    raw_max_dist = float(np.max(dist))
+    if not np.isfinite(raw_max_dist) or raw_max_dist < 18.0:
         return comp_mask, None
+    max_dist = min(raw_max_dist, float(max(mh, mw)))
 
     smooth = cv2.GaussianBlur(dist, (9, 9), 0)
     # Non-maximum suppression to find candidate bubble lobe centers
-    nms_radius = max(11, int(max_dist * 0.45)) | 1
+    nms_radius = min(101, max(11, int(max_dist * 0.45))) | 1
     nms_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (nms_radius, nms_radius))
     local_max = (smooth >= cv2.dilate(smooth, nms_kernel) - 1e-4) & (
         dist >= max(16.0, 0.35 * max_dist)
@@ -265,9 +266,18 @@ def compute_bubble_inner_box(
         if int(np.sum(body_mask > 0)) < 64:
             body_mask = comp_mask
 
-    # Gentle interior clearance so solid fill never overlaps dark bubble borders
+    # Gentle interior clearance so solid fill never overlaps dark bubble borders,
+    # without eroding away flat top/bottom webtoon seam edges where split bubbles touch the border.
     erode_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
-    safe_mask = cv2.erode(body_mask, erode_k)
+    pad_top = 4 if np.any(body_mask[0, :] > 0) else 0
+    pad_bot = 4 if np.any(body_mask[-1, :] > 0) else 0
+    if pad_top or pad_bot:
+        padded_body = cv2.copyMakeBorder(
+            body_mask, pad_top, pad_bot, 0, 0, cv2.BORDER_REPLICATE
+        )
+        safe_mask = cv2.erode(padded_body, erode_k)[pad_top : pad_top + mh, :]
+    else:
+        safe_mask = cv2.erode(body_mask, erode_k)
     if int(np.sum(safe_mask > 0)) < 64:
         safe_mask = body_mask
 
@@ -278,7 +288,9 @@ def compute_bubble_inner_box(
     if len(xs) < 64:
         return None
     min_y, max_y = int(np.min(ys)), int(np.max(ys)) + 1
+    max_mask_w = float(max(1, int(np.max(xs)) - int(np.min(xs)) + 1))
     safe_area = float(len(xs))
+    mask_h = max(1, max_y - min_y)
 
     tx1 = max(0, min(mw - 1, int(target_box[0])))
     ty1 = max(0, min(mh - 1, int(target_box[1])))
@@ -287,20 +299,25 @@ def compute_bubble_inner_box(
     t_cx = (tx1 + tx2) // 2
     t_area = float(max(1, (tx2 - tx1) * (ty2 - ty1)))
 
-    # Candidate Y boundaries anchored around the actual text span plus breathing room
+    # Candidate Y boundaries anchored around the actual text span plus wide oval midsections
     top_candidates = sorted(
         {
             max(min_y, min(max_y - 8, y))
             for y in (
                 min_y,
-                min_y + (max_y - min_y) // 10,
-                min_y + (max_y - min_y) // 5,
+                min_y + mask_h // 10,
+                min_y + int(mask_h * 0.15),
+                min_y + mask_h // 5,
+                min_y + mask_h // 4,
+                min_y + int(mask_h * 0.30),
                 ty1 - 28,
                 ty1 - 18,
                 ty1 - 10,
                 ty1 - 4,
                 ty1,
                 ty1 + 4,
+                ty1 + 10,
+                ty1 + 18,
             )
             if y < max_y - 8
         }
@@ -309,14 +326,19 @@ def compute_bubble_inner_box(
         {
             max(min_y + 8, min(max_y, y))
             for y in (
+                ty2 - 18,
+                ty2 - 10,
                 ty2 - 4,
                 ty2,
                 ty2 + 4,
                 ty2 + 10,
                 ty2 + 18,
                 ty2 + 28,
-                max_y - (max_y - min_y) // 5,
-                max_y - (max_y - min_y) // 10,
+                max_y - int(mask_h * 0.30),
+                max_y - mask_h // 4,
+                max_y - mask_h // 5,
+                max_y - int(mask_h * 0.15),
+                max_y - mask_h // 10,
                 max_y,
             )
             if y > min_y + 8
@@ -357,14 +379,16 @@ def compute_bubble_inner_box(
             if chosen is None:
                 continue
             x1, x2 = chosen
-            # Coverage of target_box is primary so original text is completely hidden
+            # Balance text coverage with wide comfortable layout area (textBoxPx also gets filled)
             ix1, iy1 = max(x1, tx1), max(y1, ty1)
             ix2, iy2 = min(x2, tx2), min(y2, ty2)
             inter = float(max(0, ix2 - ix1) * max(0, iy2 - iy1))
             coverage = inter / t_area
             area_frac = float((x2 - x1) * (y2 - y1)) / max(1.0, safe_area)
-            # Prefer full horizontal/vertical coverage of text, then larger interior area
-            score = coverage * 2.0 + area_frac * 0.45
+            width_frac = float(x2 - x1) / max_mask_w
+            cov_term = min(coverage, 0.90) * 1.50 + max(0.0, coverage - 0.90) * 0.35
+            narrow_penalty = max(0.0, 0.62 - width_frac) * 2.40
+            score = cov_term + area_frac * 1.35 + width_frac * 0.65 - narrow_penalty
             if score > best_score:
                 best_score = score
                 best_rect = (x1, y1, x2, y2)
@@ -379,6 +403,7 @@ def estimate_bubble_interior(
     text_box: tuple[int, int, int, int],
     *,
     panels: list[PanelRegion] | None = None,
+    other_text_boxes: list[tuple[int, int, int, int]] | None = None,
 ) -> BubbleInterior:
     """Estimate safe enclosed speech-bubble interior via contour and uniformity checks."""
     h, w = rgb.shape[:2]
@@ -624,13 +649,26 @@ def estimate_bubble_interior(
     if pass1.enclosed or not is_light_bubble:
         return pass1
 
-    # Pass 2: seal small 3-10px gaps between radial shout/thought burst spikes ("||||||")
-    raw_spiky_outline = (((roi_gray < 210) | (color_dist > 32.0)) & (tb_mask == 0)).astype(
-        np.uint8
-    )
-    spiky_close_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (13, 13))
-    closed_spiky = cv2.morphologyEx(raw_spiky_outline, cv2.MORPH_CLOSE, spiky_close_k)
-    closed_spiky[tb_mask > 0] = 0
-    filled_pass2 = filled_base.copy()
-    filled_pass2[closed_spiky > 0] = 0
-    return _evaluate_candidate(filled_pass2, spiky_barrier=closed_spiky)
+    # Pass 2: seal small 3-18px gaps between radial shout/thought burst spikes ("||||||")
+    spiky_text_mask = tb_mask.copy()
+    if other_text_boxes:
+        for ob in other_text_boxes:
+            ox1 = max(0, min(roi.shape[1], int(ob[0]) - rx1))
+            oy1 = max(0, min(roi.shape[0], int(ob[1]) - ry1))
+            ox2 = max(0, min(roi.shape[1], int(ob[2]) - rx1))
+            oy2 = max(0, min(roi.shape[0], int(ob[3]) - ry1))
+            if ox2 > ox1 and oy2 > oy1:
+                spiky_text_mask[oy1:oy2, ox1:ox2] = 1
+    raw_spiky_outline = (
+        ((roi_gray < 210) | (color_dist > 32.0)) & (spiky_text_mask == 0)
+    ).astype(np.uint8)
+    for ksize in (13, 19):
+        spiky_close_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ksize, ksize))
+        closed_spiky = cv2.morphologyEx(raw_spiky_outline, cv2.MORPH_CLOSE, spiky_close_k)
+        closed_spiky[spiky_text_mask > 0] = 0
+        filled_pass2 = filled_base.copy()
+        filled_pass2[closed_spiky > 0] = 0
+        pass2 = _evaluate_candidate(filled_pass2, spiky_barrier=closed_spiky)
+        if pass2.enclosed:
+            return pass2
+    return BubbleInterior(enclosed=False)

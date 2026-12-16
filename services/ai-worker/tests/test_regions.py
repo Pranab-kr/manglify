@@ -534,6 +534,128 @@ def test_colored_outline_cloud_bubble_over_tinted_background_detected() -> None:
     assert grp.inner_box[3] <= 415  # excludes tail protruding down to y=515
 
 
+def test_spiky_bubble_on_uniform_light_background_does_not_crash_distance_transform() -> None:
+    """Pass-1 leaking across a uniform light ROI never crashes distanceTransform."""
+    import math
+
+    from app.pipeline.segmenter import estimate_bubble_interior
+
+    img = Image.new("RGB", (720, 1600), (245, 240, 238))
+    draw = ImageDraw.Draw(img)
+    cx, cy, rx, ry = 360, 780, 115, 72
+    for i in range(64):
+        ang = (2.0 * math.pi * i) / 64.0
+        x0 = cx + int(round((rx - 3) * math.cos(ang)))
+        y0 = cy + int(round((ry - 3) * math.sin(ang)))
+        x1 = cx + int(round((rx + 26) * math.cos(ang)))
+        y1 = cy + int(round((ry + 26) * math.sin(ang)))
+        draw.line((x0, y0, x1, y1), fill=(35, 40, 62), width=2)
+    draw.ellipse((cx - rx, cy - ry, cx + rx, cy + ry), fill=(255, 255, 255))
+    font = _load_cjk_or_default_font(24)
+    draw.text((312, 764), "WAIT...", font=font, fill=(18, 18, 18))
+
+    rgb = np.asarray(img)
+    est = estimate_bubble_interior(rgb, (308, 760, 412, 800))
+    assert est.enclosed is True
+    assert est.inner_box is not None
+    assert est.fill_hex is not None
+    assert _box_coverage_ratio(est.inner_box, (308, 760, 412, 800)) >= 0.85
+
+
+def test_wide_spaced_spiky_bubble_crossing_border_groups_both_lines() -> None:
+    """Large spiky burst crossing a panel border merges all lines into one speech bubble."""
+    import math
+
+    from app.pipeline.association import group_detections
+    from app.pipeline.slicer import TileDetection
+
+    img = Image.new("RGB", (720, 1200), (255, 255, 255))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle((40, 0, 600, 320), fill=(235, 180, 185))
+    draw.rectangle((40, 314, 600, 322), fill=(10, 10, 10))
+
+    cx, cy, rx, ry = 310, 410, 195, 155
+    for i in range(80):
+        ang = (2.0 * math.pi * i) / 80.0
+        x0 = cx + int(round((rx - 3) * math.cos(ang)))
+        y0 = cy + int(round((ry - 3) * math.sin(ang)))
+        x1 = cx + int(round((rx + 32) * math.cos(ang)))
+        y1 = cy + int(round((ry + 32) * math.sin(ang)))
+        draw.line((x0, y0, x1, y1), fill=(25, 30, 50), width=2)
+    draw.ellipse((cx - rx, cy - ry, cx + rx, cy + ry), fill=(255, 255, 255))
+
+    font = _load_cjk_or_default_font(28)
+    draw.text((255, 345), "SUDDEN...", font=font, fill=(15, 15, 15))
+    draw.text((215, 395), "DOING IT LIKE THIS", font=font, fill=(15, 15, 15))
+
+    rgb = np.asarray(img)
+    dets = [
+        TileDetection(box=(250, 340, 385, 382), poly=None, score=0.95, tile_idx=0),
+        TileDetection(box=(210, 390, 445, 434), poly=None, score=0.95, tile_idx=0),
+    ]
+    groups = group_detections(rgb, dets, "vertical-strip")
+    assert len(groups) == 1
+    grp = groups[0]
+    assert grp.enclosed is True
+    assert len(grp.detections) == 2
+    assert grp.inner_box is not None
+    assert grp.fill_hex is not None
+
+
+def test_seam_split_spiky_bubble_produces_wide_comfortable_inner_box() -> None:
+    """Top-clipped U-shaped and bottom-clipped spiky bubbles stay enclosed with wide inner_box."""
+    import math
+
+    from app.pipeline.association import group_detections
+    from app.pipeline.slicer import TileDetection
+
+    img = Image.new("RGB", (720, 1000), (255, 255, 255))
+    draw = ImageDraw.Draw(img)
+    cx, cy, rx, ry = 360, 0, 185, 160
+    for i in range(80):
+        ang = (2.0 * math.pi * i) / 80.0
+        x0 = cx + int(round((rx - 3) * math.cos(ang)))
+        y0 = cy + int(round((ry - 3) * math.sin(ang)))
+        x1 = cx + int(round((rx + 32) * math.cos(ang)))
+        y1 = cy + int(round((ry + 32) * math.sin(ang)))
+        draw.line((x0, y0, x1, y1), fill=(25, 30, 50), width=2)
+    draw.ellipse((cx - rx, cy - ry, cx + rx, cy + ry), fill=(255, 255, 255))
+
+    font = _load_cjk_or_default_font(24)
+    # Text near the curved lower dome of the U-shaped half-bubble
+    draw.text((295, 78), "HOW COULD", font=font, fill=(15, 15, 15))
+    draw.text((305, 112), "HE REFUSE?", font=font, fill=(15, 15, 15))
+    tb1 = draw.textbbox((295, 78), "HOW COULD", font=font)
+    tb2 = draw.textbbox((305, 112), "HE REFUSE?", font=font)
+
+    rgb = np.asarray(img)
+    dets = [
+        TileDetection(
+            box=(tb1[0] - 2, tb1[1] - 2, tb1[2] + 2, tb1[3] + 2),
+            poly=None,
+            score=0.95,
+            tile_idx=0,
+        ),
+        TileDetection(
+            box=(tb2[0] - 2, tb2[1] - 2, tb2[2] + 2, tb2[3] + 2),
+            poly=None,
+            score=0.95,
+            tile_idx=0,
+        ),
+    ]
+    groups = group_detections(rgb, dets, "vertical-strip")
+    assert len(groups) == 1
+    grp = groups[0]
+    assert grp.enclosed is True
+    assert grp.inner_box is not None
+    assert grp.contour_box is not None
+    inner_w = grp.inner_box[2] - grp.inner_box[0]
+    contour_w = grp.contour_box[2] - grp.contour_box[0]
+    assert inner_w >= int(contour_w * 0.55), (
+        f"inner_box too narrow: {inner_w} vs contour {contour_w}"
+    )
+
+
 def test_normalized_upright_coordinates_strict_bounds() -> None:
     """Normalized boxes satisfy 0<=x,y, width>0, height>0, x+width<=1, y+height<=1."""
     from app.pipeline.association import normalize_pixel_box

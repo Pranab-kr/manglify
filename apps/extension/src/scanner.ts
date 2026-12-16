@@ -18,7 +18,7 @@ const NON_READER_TOKEN_RE =
 const BANNER_AD_TOKEN_RE =
   /(?:^|[\s_./-])(banner|advert|ads|sponsor|promo|affiliate|popup)(?:$|[\s_./-])/i;
 const PLACEHOLDER_URL_RE =
-  /(?:^data:image\/(?:svg\+xml|gif)[;,]|\/(?:loading|spinner|placeholder|blank|spacer|transparent|pixel|1x1)(?:[._-][a-z0-9]*)?\.(?:gif|png|jpg|jpeg|webp|svg)(?:[?#]|$))/i;
+  /(?:^data:image\/(?:svg\+xml|gif)[;,]|^data:image\/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB|\/(?:loading|load|lazy|spinner|placeholder|blank|spacer|transparent|pixel|1x1)(?:[._-][a-z0-9]*)?\.(?:gif|png|jpg|jpeg|webp|svg)(?:[?#]|$))/i;
 
 function isPlaceholderImageUrl(url: string): boolean {
   return PLACEHOLDER_URL_RE.test(url.trim().toLowerCase());
@@ -64,14 +64,20 @@ export function resolveImageSourceUrl(el: HTMLImageElement | HTMLCanvasElement):
     return `${globalThis.location?.origin ?? "http://localhost"}/#canvas`;
   }
 
-  const candidates = [
-    el.currentSrc,
-    el.getAttribute("src"),
+  const lazyAttrs = [
     el.getAttribute("data-src"),
     el.getAttribute("data-lazy-src"),
     el.getAttribute("data-original"),
     el.getAttribute("data-url"),
   ];
+  const srcAttrs = [el.currentSrc, el.getAttribute("src")];
+  const srcRaw = (el.currentSrc || el.getAttribute("src") || "").trim();
+  const preferLazyFirst =
+    !srcRaw ||
+    srcRaw.startsWith("data:image/") ||
+    isPlaceholderImageUrl(srcRaw) ||
+    el.naturalWidth === 0;
+  const candidates = preferLazyFirst ? [...lazyAttrs, ...srcAttrs] : [...srcAttrs, ...lazyAttrs];
 
   let fallbackDataUrl: string | null = null;
   let fallbackPlaceholder: string | null = null;
@@ -412,6 +418,77 @@ export function computeElementContentRect(el: HTMLElement): ContentRectResult {
   };
 }
 
+export interface ChapterProgressComputeInput {
+  descriptors: readonly RegisteredImageDescriptor[];
+  completedIds: ReadonlySet<string>;
+  failedIds: ReadonlySet<string>;
+  inFlightIds: ReadonlySet<string>;
+  autoScrollTranslate: boolean;
+  scope: "page" | "region" | "chapter";
+  chapterCancelled: boolean;
+  chapterPausedMessage?: string | undefined;
+}
+
+export interface ChapterProgressComputed {
+  total: number;
+  completed: number;
+  pending: number;
+  failed: number;
+  status: "idle" | "running" | "completed" | "paused" | "cancelled";
+  message?: string | undefined;
+}
+
+/**
+ * Compute chapter-wide panel progress without ever counting a failed panel as completed.
+ */
+export function computeChapterProgressSummary(
+  input: ChapterProgressComputeInput,
+): ChapterProgressComputed | null {
+  const total = input.descriptors.length;
+  if (total === 0) {
+    return null;
+  }
+  let completed = 0;
+  let failed = 0;
+  let activePending = 0;
+  for (const desc of input.descriptors) {
+    if (input.failedIds.has(desc.id)) {
+      failed += 1;
+    } else if (input.completedIds.has(desc.id)) {
+      completed += 1;
+    } else if (input.inFlightIds.has(desc.id)) {
+      activePending += 1;
+    }
+  }
+  const remaining = Math.max(0, total - completed - failed);
+  if (input.chapterCancelled) {
+    return { total, completed, pending: 0, failed, status: "cancelled" };
+  }
+  if (input.chapterPausedMessage) {
+    return {
+      total,
+      completed,
+      pending: remaining,
+      failed,
+      status: "paused",
+      message: input.chapterPausedMessage,
+    };
+  }
+  if (
+    activePending > 0 ||
+    (input.autoScrollTranslate && input.scope === "chapter" && remaining > 0)
+  ) {
+    return { total, completed, pending: remaining, failed, status: "running" };
+  }
+  if (failed > 0 && remaining === 0) {
+    return { total, completed, pending: 0, failed, status: "paused" };
+  }
+  if (completed > 0 && remaining === 0) {
+    return { total, completed, pending: 0, failed: 0, status: "completed" };
+  }
+  return { total, completed, pending: 0, failed, status: "idle" };
+}
+
 export interface ReaderScannerOptions extends CandidateFilterOptions {
   onScan: (images: RegisteredImageDescriptor[], elementsById: Map<string, HTMLElement>) => void;
   onNodeRecycled?: ((previousId: string, newId: string, el: HTMLElement) => void) | undefined;
@@ -490,6 +567,9 @@ export class ReaderScanner {
     const activeIds = new Set<string>();
 
     for (const node of nodes) {
+      if (node instanceof HTMLImageElement) {
+        this.intersectionObserver?.observe(node);
+      }
       if (!isReaderCandidate(node, this.options)) {
         continue;
       }

@@ -29,6 +29,7 @@ import type {
   TranslationScope,
 } from "../../src/protocol.js";
 import {
+  computeChapterProgressSummary,
   computeElementContentRect,
   ReaderScanner,
   selectNextAutoScrollTarget,
@@ -97,12 +98,15 @@ export default defineContentScript({
     let latestDescriptors: RegisteredImageDescriptor[] = [];
     const resultsBySourceId = new Map<
       string,
-      { generation: number; regions: PageRegionResult[] }
+      { generation: number; completed: boolean; regions: PageRegionResult[] }
     >();
     const failedSourceIds = new Set<string>();
+    const retryCountsBySourceId = new Map<string, number>();
+    const retryTimersBySourceId = new Map<string, ReturnType<typeof setTimeout>>();
     const editRevisions = new Map<string, number>();
     const inFlightSourceIds = new Set<string>();
     const MAX_CONCURRENT_CHAPTER_PANELS = 3;
+    const MAX_TRANSIENT_PANEL_RETRIES = 2;
     let runToken = 0;
     let chapterCancelled = false;
     let chapterPausedMessage: string | undefined;
@@ -120,19 +124,34 @@ export default defineContentScript({
 
     let scanner!: ReaderScanner;
 
+    function clearPendingRetryTimers(): void {
+      for (const timer of retryTimersBySourceId.values()) {
+        clearTimeout(timer);
+      }
+      retryTimersBySourceId.clear();
+    }
+
     function buildPages(): OverlayPageEntry[] {
       const entries: OverlayPageEntry[] = [];
       for (const desc of latestDescriptors) {
         const el = scanner.getElementById(desc.id);
         if (!el) continue;
         const stored = resultsBySourceId.get(desc.id);
+        const liveW =
+          el instanceof HTMLImageElement && el.naturalWidth > 0
+            ? el.naturalWidth
+            : desc.naturalWidth || desc.width;
+        const liveH =
+          el instanceof HTMLImageElement && el.naturalHeight > 0
+            ? el.naturalHeight
+            : desc.naturalHeight || desc.height;
         entries.push({
           sourceId: desc.id,
           generation: currentSession.generation,
           element: el,
           sourceSize: {
-            width: Math.max(1, desc.naturalWidth || desc.width),
-            height: Math.max(1, desc.naturalHeight || desc.height),
+            width: Math.max(1, liveW),
+            height: Math.max(1, liveH),
           },
           regions: stored && stored.generation === currentSession.generation ? stored.regions : [],
         });
@@ -167,6 +186,7 @@ export default defineContentScript({
       autoScrollTranslate = false;
       runToken += 1;
       inFlightSourceIds.clear();
+      clearPendingRetryTimers();
       if (scrollDebounceTimer !== null) {
         clearTimeout(scrollDebounceTimer);
         scrollDebounceTimer = null;
@@ -183,7 +203,7 @@ export default defineContentScript({
     function getTranslatedIdsForCurrentGen(): Set<string> {
       const ids = new Set<string>();
       for (const [id, entry] of resultsBySourceId.entries()) {
-        if (entry.generation === currentSession.generation) {
+        if (entry.generation === currentSession.generation && entry.completed) {
           ids.add(id);
         }
       }
@@ -191,45 +211,16 @@ export default defineContentScript({
     }
 
     function computeChapterProgress(): ChapterProgressSummary | null {
-      const total = latestDescriptors.length;
-      if (total === 0) return null;
-      const translatedIds = getTranslatedIdsForCurrentGen();
-      let completed = 0;
-      let failed = 0;
-      let activePending = 0;
-      for (const desc of latestDescriptors) {
-        if (translatedIds.has(desc.id)) {
-          completed += 1;
-        } else if (failedSourceIds.has(desc.id)) {
-          failed += 1;
-        } else if (inFlightSourceIds.has(desc.id)) {
-          activePending += 1;
-        }
-      }
-      const remaining = Math.max(0, total - completed - failed);
-      if (chapterCancelled) {
-        return { total, completed, pending: 0, failed, status: "cancelled" };
-      }
-      if (chapterPausedMessage) {
-        return {
-          total,
-          completed,
-          pending: remaining,
-          failed,
-          status: "paused",
-          message: chapterPausedMessage,
-        };
-      }
-      if (activePending > 0 || (autoScrollTranslate && scope === "chapter" && remaining > 0)) {
-        return { total, completed, pending: remaining, failed, status: "running" };
-      }
-      if (completed > 0 && remaining === 0) {
-        return { total, completed, pending: 0, failed, status: "completed" };
-      }
-      if (failed > 0 && remaining === 0) {
-        return { total, completed, pending: 0, failed, status: "paused" };
-      }
-      return { total, completed, pending: 0, failed, status: "idle" };
+      return computeChapterProgressSummary({
+        descriptors: latestDescriptors,
+        completedIds: getTranslatedIdsForCurrentGen(),
+        failedIds: failedSourceIds,
+        inFlightIds: inFlightSourceIds,
+        autoScrollTranslate,
+        scope,
+        chapterCancelled,
+        chapterPausedMessage,
+      });
     }
 
     async function translateTarget(
@@ -357,6 +348,7 @@ export default defineContentScript({
           if (BLOCKING_AUTO_SCROLL_CODES.has(res.code)) {
             autoScrollTranslate = false;
             chapterPausedMessage = res.message;
+            failedSourceIds.add(target.id);
             render();
             return "blocked";
           }
@@ -374,12 +366,14 @@ export default defineContentScript({
             render();
             return "blocked";
           }
-          if (res.result.status === "failed" || res.result.error) {
+          const hasFailedRegion = res.result.regions.some((r) => r.status === "failed");
+          if (res.result.status === "failed" || res.result.error || hasFailedRegion) {
             failedSourceIds.add(target.id);
             return "failed";
           }
         }
         failedSourceIds.delete(target.id);
+        retryCountsBySourceId.delete(target.id);
         return "completed";
       } finally {
         if (options.token === runToken) {
@@ -441,16 +435,32 @@ export default defineContentScript({
             contextInvalidated ||
             token !== runToken ||
             outcome === "blocked" ||
-            outcome === "cancelled"
+            outcome === "cancelled" ||
+            outcome === "skipped"
           ) {
             return;
+          }
+          if (outcome === "failed") {
+            const attempts = (retryCountsBySourceId.get(target.id) ?? 0) + 1;
+            if (attempts <= MAX_TRANSIENT_PANEL_RETRIES && !retryTimersBySourceId.has(target.id)) {
+              retryCountsBySourceId.set(target.id, attempts);
+              const timer = setTimeout(() => {
+                retryTimersBySourceId.delete(target.id);
+                if (destroyed || contextInvalidated || token !== runToken || !autoScrollTranslate) {
+                  return;
+                }
+                failedSourceIds.delete(target.id);
+                pumpChapterQueue();
+              }, attempts * 1500);
+              retryTimersBySourceId.set(target.id, timer);
+            }
           }
           pumpChapterQueue();
         });
       }
     }
 
-    function scheduleAutoScrollPump(delayMs = 150): void {
+    function scheduleAutoScrollPump(delayMs = 150, rescanDom = false): void {
       if (destroyed || contextInvalidated || !autoScrollTranslate || scope === "region") {
         return;
       }
@@ -459,6 +469,9 @@ export default defineContentScript({
       }
       scrollDebounceTimer = setTimeout(() => {
         scrollDebounceTimer = null;
+        if (rescanDom) {
+          scanner.scanNow();
+        }
         pumpChapterQueue();
       }, delayMs);
     }
@@ -496,6 +509,8 @@ export default defineContentScript({
 
       // Manual Translate clears prior failures so user can retry cleanly
       failedSourceIds.clear();
+      retryCountsBySourceId.clear();
+      clearPendingRetryTimers();
 
       if (scope === "chapter") {
         // Re-translate visible panels if the user explicitly clicked Translate again after all panels finished
@@ -575,8 +590,13 @@ export default defineContentScript({
         return region;
       });
 
+      const isCleanCompleted =
+        job.status === "completed" &&
+        !job.error &&
+        !mergedRegions.some((r) => r.status === "failed");
       resultsBySourceId.set(job.sourceId, {
         generation: job.generation,
+        completed: isCleanCompleted,
         regions: mergedRegions,
       });
       progress = job.progress;
@@ -629,6 +649,7 @@ export default defineContentScript({
           chapterCancelled = true;
           chapterPausedMessage = undefined;
           inFlightSourceIds.clear();
+          clearPendingRetryTimers();
           if (scrollDebounceTimer !== null) {
             clearTimeout(scrollDebounceTimer);
             scrollDebounceTimer = null;
@@ -650,6 +671,21 @@ export default defineContentScript({
               handleContextInvalidated(res.message);
             }
           });
+        },
+        onRetryFailed: () => {
+          if (destroyed || contextInvalidated) return;
+          errorNotice = null;
+          chapterCancelled = false;
+          chapterPausedMessage = undefined;
+          failedSourceIds.clear();
+          retryCountsBySourceId.clear();
+          clearPendingRetryTimers();
+          if (scope !== "region") {
+            autoScrollTranslate = true;
+          }
+          scanner.scanNow();
+          render();
+          pumpChapterQueue();
         },
         onRetryRegion: (sourceId, regionId) => {
           void sendExtensionMessage({
@@ -847,6 +883,10 @@ export default defineContentScript({
                 }));
                 resultsBySourceId.set(bestDesc.id, {
                   generation: res.result.generation,
+                  completed:
+                    res.result.status === "completed" &&
+                    !res.result.error &&
+                    !mappedRegions.some((r) => r.status === "failed"),
                   regions: mappedRegions,
                 });
                 progress = res.result.progress;
@@ -935,6 +975,12 @@ export default defineContentScript({
       onNodeRecycled: (previousId) => {
         resultsBySourceId.delete(previousId);
         failedSourceIds.delete(previousId);
+        retryCountsBySourceId.delete(previousId);
+        const pendingTimer = retryTimersBySourceId.get(previousId);
+        if (pendingTimer) {
+          clearTimeout(pendingTimer);
+          retryTimersBySourceId.delete(previousId);
+        }
         inFlightSourceIds.delete(previousId);
         render();
         if (autoScrollTranslate && scope !== "region") {
@@ -945,6 +991,8 @@ export default defineContentScript({
         runToken += 1;
         resultsBySourceId.clear();
         failedSourceIds.clear();
+        retryCountsBySourceId.clear();
+        clearPendingRetryTimers();
         inFlightSourceIds.clear();
         chapterCancelled = false;
         chapterPausedMessage = undefined;
@@ -986,7 +1034,7 @@ export default defineContentScript({
 
     const onViewportScrollOrResize = (): void => {
       if (autoScrollTranslate && scope !== "region") {
-        scheduleAutoScrollPump(150);
+        scheduleAutoScrollPump(150, true);
       }
     };
     const onDocumentImageLoad = (ev: Event): void => {
@@ -1056,6 +1104,7 @@ export default defineContentScript({
       runToken += 1;
       autoScrollTranslate = false;
       inFlightSourceIds.clear();
+      clearPendingRetryTimers();
       if (scrollDebounceTimer !== null) {
         clearTimeout(scrollDebounceTimer);
         scrollDebounceTimer = null;

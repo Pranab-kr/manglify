@@ -13,11 +13,13 @@ import { BackgroundOrchestrator } from "../src/jobs.js";
 import { PermissionRegistry } from "../src/permissions.js";
 import type { BrowserApiAdapter } from "../src/protocol.js";
 import {
+  computeChapterProgressSummary,
   computeElementContentRect,
   isReaderCandidate,
   ReaderScanner,
   resolveImageSourceUrl,
   selectNextAutoScrollTarget,
+  selectNextChapterTargets,
   selectViewportReaderTargets,
 } from "../src/scanner.js";
 
@@ -607,5 +609,70 @@ describe("Content discovery, filtering, bounded capture, and visible-area crop m
     );
     expect(jumped?.id).toBe(dD?.id);
     scanner.destroy();
+  });
+
+  it("prefers real data-src over 1x1 PNG or unloaded placeholder src and never marks failed panels complete", () => {
+    document.body.innerHTML = `
+      <main>
+        <img id="png-lazy" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=" data-src="https://img01.manhwa.example/ch13/25.jpg" width="800" height="1400" />
+        <img id="site-lazy" src="https://manhwa.example/assets/lazy-cover.jpg" data-src="https://img01.manhwa.example/ch13/26.jpg" width="800" height="1400" />
+      </main>
+    `;
+    const pngLazy = document.getElementById("png-lazy") as HTMLImageElement;
+    const siteLazy = document.getElementById("site-lazy") as HTMLImageElement;
+    Object.defineProperty(siteLazy, "naturalWidth", { value: 0, configurable: true });
+    Object.defineProperty(siteLazy, "naturalHeight", { value: 0, configurable: true });
+
+    expect(resolveImageSourceUrl(pngLazy)).toBe("https://img01.manhwa.example/ch13/25.jpg");
+    expect(resolveImageSourceUrl(siteLazy)).toBe("https://img01.manhwa.example/ch13/26.jpg");
+
+    const descriptors = [
+      { id: "img-1" },
+      { id: "img-2" },
+      { id: "img-3" },
+    ] as unknown as import("../src/protocol.js").RegisteredImageDescriptor[];
+
+    // Even if a failed panel appears in both maps, failed takes precedence and status is paused (not completed)
+    const summary = computeChapterProgressSummary({
+      descriptors,
+      completedIds: new Set(["img-1", "img-2"]),
+      failedIds: new Set(["img-2", "img-3"]),
+      inFlightIds: new Set(),
+      autoScrollTranslate: true,
+      scope: "chapter",
+      chapterCancelled: false,
+    });
+    expect(summary).toEqual({
+      total: 3,
+      completed: 1,
+      pending: 0,
+      failed: 2,
+      status: "paused",
+    });
+
+    // When unloaded lazy panels have height=0 before scroll, selectNextChapterTargets skips them until decoded
+    const zeroEl = document.createElement("img");
+    zeroEl.getBoundingClientRect = () => new DOMRect(0, 2000, 800, 0);
+    const pendingZero = selectNextChapterTargets(
+      [
+        {
+          id: "img-lazy",
+          url: "https://img01.manhwa.example/ch13/27.jpg",
+          origin: "https://img01.manhwa.example",
+          sameOrigin: false,
+          width: 800,
+          height: 0,
+          naturalWidth: 0,
+          naturalHeight: 0,
+          rect: { x: 0, y: 2000, width: 800, height: 0 },
+          sourceKind: "img",
+        },
+      ],
+      () => zeroEl,
+      { translatedIds: new Set(), failedIds: new Set() },
+      900,
+      3,
+    );
+    expect(pendingZero).toHaveLength(0);
   });
 });

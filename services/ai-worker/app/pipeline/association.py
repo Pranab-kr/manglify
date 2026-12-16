@@ -134,6 +134,21 @@ def assign_panel_id(
     return None
 
 
+def _box_center_in_mask(
+    box: tuple[int, int, int, int],
+    interior: BubbleInterior,
+) -> bool:
+    if interior.mask_roi is None:
+        return False
+    ox, oy = interior.roi_origin
+    mh, mw = interior.mask_roi.shape[:2]
+    cx = int(round((box[0] + box[2]) / 2.0)) - ox
+    cy = int(round((box[1] + box[3]) / 2.0)) - oy
+    if cx < 0 or cx >= mw or cy < 0 or cy >= mh:
+        return False
+    return bool(interior.mask_roi[cy, cx] > 0)
+
+
 def _is_same_bubble(
     item_box: tuple[int, int, int, int],
     item_est: BubbleInterior,
@@ -146,11 +161,14 @@ def _is_same_bubble(
         if _mask_iou(item_est, grp_est) >= 0.55:
             return True
         if box_iou(item_est.contour_box, grp_est.contour_box) >= 0.72:
-            return _box_in_mask_ratio(item_box, grp_est) >= 0.60
+            return _box_in_mask_ratio(item_box, grp_est) >= 0.50
         return False
 
-    # Small sub-region (e.g. furigana fragment) whose local crop didn't resolve independently
-    return _box_in_mask_ratio(item_box, grp_est) >= 0.75
+    # Sibling line or fragment inside an enclosed bubble whose own seed didn't resolve independently
+    ratio = _box_in_mask_ratio(item_box, grp_est)
+    if ratio >= 0.50:
+        return True
+    return _box_center_in_mask(item_box, grp_est) and ratio >= 0.30
 
 
 def _is_borderless_multiline_pair(
@@ -279,23 +297,46 @@ def group_detections(
         return []
     img_h, img_w = rgb.shape[:2]
 
+    all_boxes = [d.box for d in dets]
     enriched: list[tuple[TileDetection, BubbleInterior]] = [
-        (det, estimate_bubble_interior(rgb, det.box, panels=panels))
+        (
+            det,
+            estimate_bubble_interior(
+                rgb, det.box, panels=panels, other_text_boxes=all_boxes
+            ),
+        )
         for det in dets
     ]
-    # Larger detections establish enclosing bubble interiors before small furigana fragments
-    enriched.sort(
-        key=lambda item: -(
-            (item[0].box[2] - item[0].box[0]) * (item[0].box[3] - item[0].box[1])
-        )
-    )
+
+    # Enclosed bubbles establish interiors before unenclosed fragments/lines so sibling lines inside
+    # the same bubble never get stranded as overlapping dark caption boxes.
+    def _sort_key(item: tuple[TileDetection, BubbleInterior]) -> tuple[int, int, int]:
+        det, est = item
+        contour_area = 0
+        if est.enclosed and est.contour_box is not None:
+            contour_area = (est.contour_box[2] - est.contour_box[0]) * (
+                est.contour_box[3] - est.contour_box[1]
+            )
+        det_area = (det.box[2] - det.box[0]) * (det.box[3] - det.box[1])
+        return (0 if est.enclosed else 1, -contour_area, -det_area)
+
+    enriched.sort(key=_sort_key)
 
     clusters: list[tuple[list[TileDetection], BubbleInterior]] = []
     for det, est in enriched:
         placed = False
-        for c_dets, c_est in clusters:
+        for idx, (c_dets, c_est) in enumerate(clusters):
             if _is_same_bubble(det.box, est, c_est):
                 c_dets.append(det)
+                placed = True
+                break
+            if (
+                est.enclosed
+                and not c_est.enclosed
+                and any(_is_same_bubble(prev.box, c_est, est) for prev in c_dets)
+            ):
+                c_dets.append(det)
+                clusters[idx] = (c_dets, est)
                 placed = True
                 break
         if not placed and not est.enclosed:

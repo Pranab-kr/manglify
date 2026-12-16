@@ -519,8 +519,24 @@ export function renderPlanToCanvas(
       );
     } else if (item.mode === "bubble" && item.fillHex) {
       ctx.fillStyle = item.fillHex;
-      // Cover both the original text box and the inscribed bubble interior so no edge characters peek out
-      ctx.fillRect(item.textBoxPx.x, item.textBoxPx.y, item.textBoxPx.width, item.textBoxPx.height);
+      // Cover both the original text box (+2px safe bleed) and the inscribed bubble interior so no edge characters peek out
+      const bleed = 2;
+      const coverX = Math.max(plan.contentRect.x, item.textBoxPx.x - bleed);
+      const coverY = Math.max(plan.contentRect.y, item.textBoxPx.y - bleed);
+      const coverRight = Math.min(
+        plan.contentRect.x + plan.contentRect.width,
+        item.textBoxPx.x + item.textBoxPx.width + bleed,
+      );
+      const coverBottom = Math.min(
+        plan.contentRect.y + plan.contentRect.height,
+        item.textBoxPx.y + item.textBoxPx.height + bleed,
+      );
+      ctx.fillRect(
+        coverX,
+        coverY,
+        Math.max(0, coverRight - coverX),
+        Math.max(0, coverBottom - coverY),
+      );
       ctx.fillRect(item.boxPx.x, item.boxPx.y, item.boxPx.width, item.boxPx.height);
     } else {
       ctx.fillStyle = "rgba(15, 23, 42, 0.88)";

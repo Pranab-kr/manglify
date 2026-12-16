@@ -327,4 +327,78 @@ describe("Shadow DOM overlay, pointer passthrough, compare, edit precedence, and
     });
     expect(onRetryRegion).toHaveBeenCalledWith("img-1", "img-1::b2");
   });
+
+  it("labels whole-chapter scope clearly as All Panels (N) and renders Retry Failed when panels fail", async () => {
+    const img = document.getElementById("target-img") as HTMLImageElement;
+    const mounted = mountOverlayShadowDom({
+      stylesheetUrl: "chrome-extension://test/content-scripts/content.css",
+    });
+    hostEl = mounted.host;
+    root = createRoot(mounted.mountNode);
+    const onRetryFailed = vi.fn();
+
+    await act(async () => {
+      root?.render(
+        mounted.renderElement({
+          origin: "https://reader.example",
+          sourceLang: "ko",
+          readingDirection: "vertical-strip",
+          scope: "chapter",
+          showSfx: false,
+          compareOriginal: false,
+          inspectMode: false,
+          drawerOpen: true,
+          fabPosition: { x: 100, y: 120 },
+          estimatedChapterPages: 69,
+          progress: null,
+          chapterProgress: {
+            total: 69,
+            completed: 23,
+            pending: 0,
+            failed: 46,
+            status: "paused",
+          },
+          pages: [
+            {
+              sourceId: "img-1",
+              generation: 1,
+              element: img,
+              sourceSize: { width: 800, height: 1200 },
+              regions: [],
+            },
+          ],
+          onTranslate: vi.fn(),
+          onCancel: vi.fn(),
+          onRetryFailed,
+          onRetryRegion: vi.fn(),
+          onApplyEnglishEdit: vi.fn(),
+          onApplyOcrEdit: vi.fn(),
+          onChangeProps: vi.fn(),
+          onSaveFabPosition: vi.fn(),
+          onRequestVisibleCapture: vi.fn(),
+          onConfirmVisibleCapture: vi.fn(),
+          onRetryInterruptedJob: vi.fn(),
+        }),
+      );
+    });
+
+    const shadow = mounted.host.shadowRoot;
+    if (!shadow) throw new Error("Expected shadowRoot");
+    const chapterScopeBtn = shadow.querySelector('[data-testid="scope-chapter"]') as HTMLElement;
+    expect(chapterScopeBtn.textContent).toBe("All Panels (69)");
+    expect(chapterScopeBtn.textContent).not.toContain("Chapter (69)");
+
+    const statusBox = shadow.querySelector('[data-testid="chapter-progress"]') as HTMLElement;
+    expect(statusBox.textContent).toContain("23/69 panels");
+    expect(statusBox.textContent).toContain("46 failed");
+
+    const retryFailedBtn = shadow.querySelector(
+      '[data-testid="retry-failed-btn"]',
+    ) as HTMLButtonElement;
+    expect(retryFailedBtn).not.toBeNull();
+    await act(async () => {
+      retryFailedBtn.click();
+    });
+    expect(onRetryFailed).toHaveBeenCalledTimes(1);
+  });
 });

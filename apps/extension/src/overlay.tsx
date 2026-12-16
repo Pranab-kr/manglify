@@ -81,6 +81,7 @@ export interface OverlayControllerProps {
   estimatedChapterPages?: number | undefined;
   onTranslate: () => void;
   onCancel: () => void;
+  onRetryFailed?: (() => void) | undefined;
   onRetryRegion: (sourceId: string, regionId: string) => void;
   onApplyEnglishEdit: (sourceId: string, regionId: string, text: string) => void;
   onApplyOcrEdit: (sourceId: string, regionId: string, text: string) => void;
@@ -498,16 +499,19 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
                     }}
                   />
                 ) : null;
+                const textCoverPadPx = 2;
+                const coverLeft = Math.max(0, item.textBoxPx.x - textCoverPadPx);
+                const coverTop = Math.max(0, item.textBoxPx.y - textCoverPadPx);
                 const textCoverNode =
                   item.mode === "bubble" && item.fillHex && !item.transientPatch ? (
                     <div
                       aria-hidden="true"
                       style={{
                         position: "absolute",
-                        left: `${item.textBoxPx.x}px`,
-                        top: `${item.textBoxPx.y}px`,
-                        width: `${item.textBoxPx.width}px`,
-                        height: `${item.textBoxPx.height}px`,
+                        left: `${coverLeft}px`,
+                        top: `${coverTop}px`,
+                        width: `${item.textBoxPx.width + textCoverPadPx * 2}px`,
+                        height: `${item.textBoxPx.height + textCoverPadPx * 2}px`,
                         background: item.fillHex,
                         borderRadius: "6px",
                         pointerEvents: "none",
@@ -924,7 +928,7 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
                   ? "This Page"
                   : sc === "region"
                     ? "Select Region"
-                    : `Chapter (${props.estimatedChapterPages ?? props.pages.length})`}
+                    : `All Panels (${props.estimatedChapterPages ?? props.pages.length})`}
               </button>
             ))}
           </fieldset>
@@ -1134,6 +1138,18 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
                               : ""
                           }`
                         : `Ready · ${props.chapterProgress.total} panels`)}
+              {props.chapterProgress.failed > 0 && props.onRetryFailed && (
+                <div style={{ marginTop: "6px" }}>
+                  <button
+                    type="button"
+                    data-testid="retry-failed-btn"
+                    onClick={props.onRetryFailed}
+                    style={{ ...btnPrimaryStyle, width: "100%", padding: "4px 8px" }}
+                  >
+                    Retry Failed ({props.chapterProgress.failed})
+                  </button>
+                </div>
+              )}
             </div>
           )}
           <div
