@@ -788,6 +788,27 @@ def test_white_text_on_solid_black_background_groups_into_single_multiline_block
     assert len(groups[0].detections) == 3
 
 
+def test_detect_text_regions_skips_blank_gutter_tiles() -> None:
+    """detect_text_regions skips pure solid-color gutter tiles without calling detect_fn."""
+    from app.pipeline.detector import detect_text_regions
+
+    # 3600px tall strip: tile 0 has dark strokes, lower tiles are pure white gutter
+    rgb = np.full((3600, 800, 3), 255, dtype=np.uint8)
+    rgb[180:240, 200:520] = 20
+
+    called_tiles = 0
+
+    def fake_detect(
+        tile: np.ndarray,
+    ) -> tuple[list[tuple[int, int, int, int]], list[np.ndarray], list[float]]:
+        nonlocal called_tiles
+        called_tiles += 1
+        return [], [], []
+
+    detect_text_regions(rgb, fake_detect, apply_textness_filter=False)
+    assert called_tiles == 1
+
+
 def test_normalized_upright_coordinates_strict_bounds() -> None:
     """Normalized boxes satisfy 0<=x,y, width>0, height>0, x+width<=1, y+height<=1."""
     from app.pipeline.association import normalize_pixel_box

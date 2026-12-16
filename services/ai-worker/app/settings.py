@@ -54,8 +54,8 @@ class WorkerSettings(BaseSettings):
     registry_path: Path | None = None
     max_bytes: int = Field(default=16 * 1024 * 1024, gt=0)
     max_pixels: int = Field(default=32_000_000, gt=0)
-    max_concurrent: int = Field(default=1, gt=0)
-    max_queue: int = Field(default=2, ge=0)
+    max_concurrent: int = Field(default=2, gt=0)
+    max_queue: int = Field(default=4, ge=0)
     allowed_origins: list[str] = Field(default_factory=lambda: list(DEFAULT_ALLOWED_ORIGINS))
     auth_token: SecretStr | None = None
     offline: bool = True

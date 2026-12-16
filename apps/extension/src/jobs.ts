@@ -194,6 +194,7 @@ export class BackgroundOrchestrator {
   private readonly cooldownTracker = createProviderCooldownTracker();
   private readonly translationBatcher = new CrossPanelTranslationBatcher();
   private readonly maxConcurrentOcr = 2;
+  private readonly maxVisibleFastLaneOcr = 1;
   private ocrInFlight = 0;
   private readonly ocrWaiters: Array<{
     priority: "visible" | "background";
@@ -285,7 +286,11 @@ export class BackgroundOrchestrator {
       };
     };
 
-    if (this.ocrInFlight < this.maxConcurrentOcr) {
+    const slotCap =
+      priority === "visible"
+        ? this.maxConcurrentOcr + this.maxVisibleFastLaneOcr
+        : this.maxConcurrentOcr;
+    if (this.ocrInFlight < slotCap) {
       this.ocrInFlight += 1;
       return Promise.resolve(createRelease());
     }
@@ -326,9 +331,17 @@ export class BackgroundOrchestrator {
   }
 
   private pumpOcrWaiters(): void {
-    while (this.ocrInFlight < this.maxConcurrentOcr && this.ocrWaiters.length > 0) {
-      const next = this.ocrWaiters.shift();
+    while (this.ocrWaiters.length > 0) {
+      const next = this.ocrWaiters[0];
       if (!next) break;
+      const cap =
+        next.priority === "visible"
+          ? this.maxConcurrentOcr + this.maxVisibleFastLaneOcr
+          : this.maxConcurrentOcr;
+      if (this.ocrInFlight >= cap) {
+        break;
+      }
+      this.ocrWaiters.shift();
       this.ocrInFlight += 1;
       next.grant();
     }
@@ -1131,13 +1144,11 @@ export class BackgroundOrchestrator {
 
     const batchCoalesceMs =
       params.priority === "visible"
-        ? activeForSession > 1
-          ? 120
-          : 0
+        ? 0
         : params.scope === "chapter" && ((regImages?.size ?? 0) >= 2 || activeForSession > 1)
-          ? 800
+          ? 250
           : activeForSession > 1
-            ? 150
+            ? 120
             : 0;
 
     const pipelineSettings: PagePipelineSettings = {

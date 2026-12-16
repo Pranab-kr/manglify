@@ -1622,4 +1622,168 @@ describe("Extension job lifecycle, restart recovery, and paired PC routing", () 
     );
     expect(regRes.ok).toBe(true);
   });
+
+  it("lets a visible priority OCR panel run immediately in the fast-lane while 2 background OCR jobs are active", async () => {
+    const releaseBg: Array<() => void> = [];
+    let visibleStartedWhileBgActive = false;
+    let activeBgCount = 0;
+
+    const mockFetch = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      if (url.includes("/api/v1/ocr")) {
+        const bodySize =
+          init?.body instanceof Uint8Array
+            ? init.body.byteLength
+            : init?.body instanceof ArrayBuffer
+              ? init.body.byteLength
+              : 0;
+        const isVisibleProbe = bodySize === 6;
+        if (isVisibleProbe) {
+          visibleStartedWhileBgActive = activeBgCount === 2;
+        } else {
+          activeBgCount += 1;
+          await new Promise<void>((resolve) => {
+            releaseBg.push(() => {
+              activeBgCount -= 1;
+              resolve();
+            });
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            version: 1,
+            width: 800,
+            height: 1200,
+            pipelineVersion: "2.5.0",
+            detectedLanguage: "ko",
+            bubbles: [
+              {
+                id: "b1",
+                textBox: { x: 0.1, y: 0.1, width: 0.3, height: 0.1 },
+                groupId: "g1",
+                kind: "speech",
+                vertical: false,
+                sourceText: "안녕",
+                confidence: 0.95,
+              },
+            ],
+            patches: [],
+            timingMs: 5,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        messages?: Array<{ role: string; content: string }>;
+      };
+      const userMsg = body.messages?.find((m) => m.role === "user")?.content ?? "";
+      const parsed = JSON.parse(userMsg) as { lines?: Array<{ id: string }> };
+      const lines = (parsed.lines ?? []).map((l) => ({ id: l.id, text: "Hello" }));
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: JSON.stringify({ lines }) } }],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+
+    await registry.setWorkerConfig({
+      baseUrl: "http://127.0.0.1:8000",
+      route: "loopback",
+      pipelineVersion: "2.5.0",
+      options: { sourceLang: "ko", readingDirection: "vertical-strip", cleaning: "solid" },
+      consentGranted: true,
+    });
+    await registry.setProviderConfig({
+      id: "ollama",
+      revision: 1,
+      baseUrl: "http://127.0.0.1:11434/v1",
+      model: "qwen2.5:7b",
+      route: "loopback",
+      mode: "text",
+      jsonMode: "auto",
+      timeoutMs: 10_000,
+      maxConcurrency: 4,
+    });
+    await registry.setProviderConsent("ollama", { allowVision: false, revoked: false });
+    await registry.updateTranslationSettings({ primaryProviderId: "ollama" });
+
+    const orchestrator = new BackgroundOrchestrator({
+      browserApi,
+      registry,
+      cacheStore,
+      fetchImpl: mockFetch,
+    });
+    await orchestrator.init();
+    const session = await orchestrator.activateTab(1, {
+      origin: "https://manga.example",
+      activatedBy: "action",
+      injectScript: false,
+    });
+
+    const bg1 = orchestrator.startTranslationJob({
+      tabId: 1,
+      frameId: 0,
+      generation: session.generation,
+      scope: "chapter",
+      imageId: "bg-1",
+      priority: "background",
+      localPixels: {
+        bytes: new Uint8Array([1, 2, 3, 4]),
+        mimeType: "image/png",
+        width: 800,
+        height: 1200,
+      },
+    });
+    const bg2 = orchestrator.startTranslationJob({
+      tabId: 1,
+      frameId: 0,
+      generation: session.generation,
+      scope: "chapter",
+      imageId: "bg-2",
+      priority: "background",
+      localPixels: {
+        bytes: new Uint8Array([5, 6, 7, 8]),
+        mimeType: "image/png",
+        width: 800,
+        height: 1200,
+      },
+    });
+
+    // Wait for both background jobs to occupy the 2 background OCR slots
+    for (let i = 0; i < 40 && releaseBg.length < 2; i += 1) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(releaseBg.length).toBe(2);
+
+    // Visible panel must enter fast-lane immediately WITHOUT waiting for bg1/bg2 to release
+    const visPromise = orchestrator.startTranslationJob({
+      tabId: 1,
+      frameId: 0,
+      generation: session.generation,
+      scope: "chapter",
+      imageId: "vis-1",
+      priority: "visible",
+      localPixels: {
+        bytes: new Uint8Array([9, 10, 11, 12, 13, 14]),
+        mimeType: "image/png",
+        width: 800,
+        height: 1200,
+      },
+    });
+    const raced = await Promise.race([
+      visPromise,
+      new Promise<"timed_out">((resolve) => setTimeout(() => resolve("timed_out"), 400)),
+    ]);
+
+    for (const rel of releaseBg) rel();
+    await Promise.all([bg1, bg2, visPromise]);
+
+    expect(raced).not.toBe("timed_out");
+    expect(visibleStartedWhileBgActive).toBe(true);
+    if (raced !== "timed_out") {
+      expect(raced.status).toBe("completed");
+    }
+  });
 });

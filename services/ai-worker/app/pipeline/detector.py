@@ -134,19 +134,27 @@ class RapidOcrDetector:
     def detect(
         self, rgb: np.ndarray
     ) -> tuple[list[tuple[int, int, int, int]], list[np.ndarray], list[float]]:
-        """Detect upright text line polygons/boxes on an RGB image tile."""
+        """Detect upright text line polygons/boxes on an RGB image tile (thread-safe)."""
         h, w = rgb.shape[:2]
         bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
-        out = self._detector(bgr)
-        if out.boxes is None or len(out.boxes) == 0:
+        # Keep preprocess_op local so concurrent inference threads never race on detector state
+        preprocess_op = self._detector.get_preprocess()
+        prepro_img = preprocess_op(bgr)
+        if prepro_img is None:
             return [], [], []
-
-        raw_scores = list(out.scores) if out.scores is not None else [1.0] * len(out.boxes)
+        preds = self._detector.session(prepro_img)
+        raw_boxes, raw_scores_arr = self._detector.postprocess_op(preds, (h, w))
+        if raw_boxes is None or len(raw_boxes) == 0:
+            return [], [], []
+        sorted_boxes = self._detector.sorted_boxes(raw_boxes)
+        raw_scores = (
+            list(raw_scores_arr) if raw_scores_arr is not None else [1.0] * len(sorted_boxes)
+        )
         boxes: list[tuple[int, int, int, int]] = []
         polys: list[np.ndarray] = []
         scores: list[float] = []
 
-        for idx, raw_poly in enumerate(out.boxes):
+        for idx, raw_poly in enumerate(sorted_boxes):
             poly = np.asarray(raw_poly, dtype=np.float32)
             xs = poly[:, 0]
             ys = poly[:, 1]
@@ -178,6 +186,7 @@ def detect_text_regions(
         detect_fn,
         tile_height=tile_height,
         overlap=overlap,
+        skip_blank_tiles=True,
         cancel_event=cancel_event,
     )
     if not apply_textness_filter:

@@ -105,10 +105,12 @@ export default defineContentScript({
     const failedSourceIds = new Set<string>();
     const retryCountsBySourceId = new Map<string, number>();
     const retryTimersBySourceId = new Map<string, ReturnType<typeof setTimeout>>();
+    const waitingDecodeSourceIds = new Set<string>();
+    const decodeTimersBySourceId = new Map<string, ReturnType<typeof setTimeout>>();
     const editRevisions = new Map<string, number>();
     const inFlightSourceIds = new Set<string>();
     const MAX_CONCURRENT_CHAPTER_PANELS = 6;
-    const MAX_VISIBLE_FAST_LANE_EXTRA = 2;
+    const MAX_VISIBLE_FAST_LANE_EXTRA = 3;
     const MAX_TRANSIENT_PANEL_RETRIES = 2;
     let sessionDetectedLang: "ja" | "ko" | "zh" | null = null;
     let runToken = 0;
@@ -117,6 +119,7 @@ export default defineContentScript({
     let contextInvalidated = false;
     let lastRegisterPromise: Promise<unknown> = Promise.resolve();
     let scrollDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+    let chapterWatchdogTimer: ReturnType<typeof setTimeout> | null = null;
     let destroyed = false;
 
     // Call runtime.getURL with the exact web_accessible_resources path so Chrome MV3
@@ -133,6 +136,63 @@ export default defineContentScript({
         clearTimeout(timer);
       }
       retryTimersBySourceId.clear();
+      for (const timer of decodeTimersBySourceId.values()) {
+        clearTimeout(timer);
+      }
+      decodeTimersBySourceId.clear();
+      waitingDecodeSourceIds.clear();
+      if (chapterWatchdogTimer !== null) {
+        clearTimeout(chapterWatchdogTimer);
+        chapterWatchdogTimer = null;
+      }
+    }
+
+    function scheduleDecodeWakeup(targetId: string, el: HTMLElement | undefined): void {
+      if (destroyed || contextInvalidated) return;
+      waitingDecodeSourceIds.add(targetId);
+      const wake = (): void => {
+        const existing = decodeTimersBySourceId.get(targetId);
+        if (existing) {
+          clearTimeout(existing);
+          decodeTimersBySourceId.delete(targetId);
+        }
+        if (!waitingDecodeSourceIds.delete(targetId)) return;
+        if (destroyed || contextInvalidated || !autoScrollTranslate || scope === "region") return;
+        scanner.scanNow();
+        pumpChapterQueue();
+      };
+      if (el instanceof HTMLImageElement) {
+        el.addEventListener("load", wake, { once: true });
+      }
+      if (!decodeTimersBySourceId.has(targetId)) {
+        const timer = setTimeout(wake, 600);
+        decodeTimersBySourceId.set(targetId, timer);
+      }
+    }
+
+    function armChapterWatchdog(): void {
+      if (chapterWatchdogTimer !== null) {
+        clearTimeout(chapterWatchdogTimer);
+        chapterWatchdogTimer = null;
+      }
+      if (destroyed || contextInvalidated || !autoScrollTranslate || scope !== "chapter") {
+        return;
+      }
+      const translatedIds = getTranslatedIdsForCurrentGen();
+      const hasRemaining = latestDescriptors.some(
+        (d) => !translatedIds.has(d.id) && !failedSourceIds.has(d.id),
+      );
+      if (!hasRemaining || inFlightSourceIds.size > 0) {
+        return;
+      }
+      chapterWatchdogTimer = setTimeout(() => {
+        chapterWatchdogTimer = null;
+        if (destroyed || contextInvalidated || !autoScrollTranslate || scope !== "chapter") {
+          return;
+        }
+        scanner.scanNow();
+        pumpChapterQueue();
+      }, 900);
     }
 
     function buildPages(): OverlayPageEntry[] {
@@ -464,6 +524,10 @@ export default defineContentScript({
       const baseLimit = scope === "chapter" ? MAX_CONCURRENT_CHAPTER_PANELS : 1;
       const availableSlots = baseLimit - inFlightSourceIds.size;
       const translatedIds = getTranslatedIdsForCurrentGen();
+      const busyIds =
+        waitingDecodeSourceIds.size > 0
+          ? new Set([...inFlightSourceIds, ...waitingDecodeSourceIds])
+          : inFlightSourceIds;
 
       let targets: RegisteredImageDescriptor[] = [];
       if (scope === "chapter") {
@@ -474,7 +538,7 @@ export default defineContentScript({
             {
               translatedIds,
               failedIds: failedSourceIds,
-              inFlightIds: inFlightSourceIds,
+              inFlightIds: busyIds,
             },
             undefined,
             availableSlots,
@@ -489,7 +553,7 @@ export default defineContentScript({
             {
               translatedIds,
               failedIds: failedSourceIds,
-              inFlightIds: inFlightSourceIds,
+              inFlightIds: busyIds,
             },
             undefined,
             fastLaneSlots,
@@ -502,7 +566,7 @@ export default defineContentScript({
           {
             translatedIds,
             failedIds: failedSourceIds,
-            inFlightIds: inFlightSourceIds,
+            inFlightIds: busyIds,
           },
         );
         if (one) {
@@ -511,6 +575,7 @@ export default defineContentScript({
       }
 
       if (targets.length === 0) {
+        armChapterWatchdog();
         render();
         return;
       }
@@ -528,9 +593,14 @@ export default defineContentScript({
             contextInvalidated ||
             token !== runToken ||
             outcome === "blocked" ||
-            outcome === "cancelled" ||
-            outcome === "skipped"
+            outcome === "cancelled"
           ) {
+            return;
+          }
+          if (outcome === "skipped") {
+            // Lazy image still decoding: hold briefly, keep pumping ready panels, and wake on load
+            scheduleDecodeWakeup(target.id, scanner.getElementById(target.id));
+            pumpChapterQueue();
             return;
           }
           if (outcome === "failed") {
@@ -1169,7 +1239,7 @@ export default defineContentScript({
 
     const onViewportScrollOrResize = (): void => {
       if (autoScrollTranslate && scope !== "region") {
-        scheduleAutoScrollPump(150, true);
+        scheduleAutoScrollPump(50, true);
       }
     };
     const onDocumentImageLoad = (ev: Event): void => {
@@ -1177,7 +1247,7 @@ export default defineContentScript({
       if (ev.target instanceof HTMLImageElement) {
         scanner.scanNow();
         if (autoScrollTranslate && scope !== "region") {
-          scheduleAutoScrollPump(120);
+          scheduleAutoScrollPump(40);
         }
       }
     };

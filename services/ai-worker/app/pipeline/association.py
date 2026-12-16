@@ -362,15 +362,29 @@ def group_detections(
     img_h, img_w = rgb.shape[:2]
 
     all_boxes = [d.box for d in dets]
-    enriched: list[tuple[TileDetection, BubbleInterior]] = [
-        (
-            det,
-            estimate_bubble_interior(
-                rgb, det.box, panels=panels, other_text_boxes=all_boxes
-            ),
+    # Process larger text boxes first so sibling lines inside an already-resolved enclosed bubble
+    # reuse its verified split lobe mask instead of running full segmentation repeatedly.
+    ordered_dets = sorted(
+        dets,
+        key=lambda d: -((d.box[2] - d.box[0]) * (d.box[3] - d.box[1])),
+    )
+    known_enclosed: list[BubbleInterior] = []
+    enriched: list[tuple[TileDetection, BubbleInterior]] = []
+    for det in ordered_dets:
+        reused: BubbleInterior | None = None
+        for known in known_enclosed:
+            if known.border_ratio > 0.80 and _box_in_mask_ratio(det.box, known) >= 0.72:
+                reused = known
+                break
+        if reused is not None:
+            enriched.append((det, reused))
+            continue
+        est = estimate_bubble_interior(
+            rgb, det.box, panels=panels, other_text_boxes=all_boxes
         )
-        for det in dets
-    ]
+        if est.enclosed and est.mask_roi is not None:
+            known_enclosed.append(est)
+        enriched.append((det, est))
 
     # Enclosed bubbles establish interiors before unenclosed fragments/lines so sibling lines inside
     # the same bubble never get stranded as overlapping dark caption boxes.

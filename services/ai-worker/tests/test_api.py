@@ -209,8 +209,8 @@ async def test_health_and_valid_ocr_formats_and_exif_upright(tmp_path: Path) -> 
         assert health.inpainting is False
         assert health.limits.maxBytes == 16 * 1024 * 1024
         assert health.limits.maxPixels == 32_000_000
-        assert health.limits.maxConcurrent == 1
-        assert health.limits.maxQueue == 2
+        assert health.limits.maxConcurrent == 2
+        assert health.limits.maxQueue == 4
 
         # PNG
         r_png = await client.post(

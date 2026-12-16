@@ -540,3 +540,66 @@ async def test_real_ocr_pipeline_across_scripts_auto_overrides_blank_and_fallbac
             OcrOptions(sourceLang="ko", readingDirection="ltr", cleaning="none"),
         )
         assert any("잠깐" in b["sourceText"] for b in res_rot["bubbles"])
+
+
+def test_auto_ko_locks_after_first_clear_bubble_and_batches_remaining_recognition(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Clear Hangul on bubble 1 exits auto-probe early and batches remaining bubbles in one call."""
+    from app.pipeline import ocr as ocr_mod
+    from app.pipeline.ocr import OcrPipeline
+    from app.pipeline.slicer import TileDetection
+    from app.schemas import OcrOptions
+    from app.settings import WorkerSettings
+
+    assert WorkerSettings().max_concurrent >= 2
+    assert WorkerSettings().max_queue >= 4
+
+    zh_calls = 0
+    ko_calls = 0
+
+    class _FakeDetector:
+        def detect(self, tile: np.ndarray) -> tuple[list[Any], list[Any], list[float]]:
+            return [], [], []
+
+    class _FakeZhRec:
+        def recognize(
+            self, crops_rgb: list[np.ndarray], *, run_cls: bool = True
+        ) -> list[tuple[str, float]]:
+            nonlocal zh_calls
+            zh_calls += 1
+            return [("?", 0.25) for _ in crops_rgb]
+
+    class _FakeKoRec:
+        def recognize(
+            self, crops_rgb: list[np.ndarray], *, run_cls: bool = True
+        ) -> list[tuple[str, float]]:
+            nonlocal ko_calls
+            ko_calls += 1
+            return [("마무리는 해야 하니까", 0.94) for _ in crops_rgb]
+
+    pipeline = object.__new__(OcrPipeline)
+    pipeline.detector = _FakeDetector()  # type: ignore[assignment]
+    pipeline.zh_rec = _FakeZhRec()  # type: ignore[assignment]
+    pipeline.ko_rec = _FakeKoRec()  # type: ignore[assignment]
+    pipeline.manga_ocr = None  # type: ignore[assignment]
+
+    monkeypatch.setattr(
+        ocr_mod,
+        "detect_text_regions",
+        lambda rgb, fn, cancel_event=None: [
+            TileDetection(box=(100, 60, 400, 100), poly=None, score=0.95, tile_idx=0),
+            TileDetection(box=(100, 260, 400, 300), poly=None, score=0.95, tile_idx=0),
+            TileDetection(box=(100, 460, 400, 500), poly=None, score=0.95, tile_idx=0),
+        ],
+    )
+    img = Image.new("RGB", (600, 600), (255, 255, 255))
+    res = pipeline.process_image(
+        img,
+        OcrOptions(sourceLang="auto", readingDirection="vertical-strip", cleaning="none"),
+    )
+    assert res["detectedLanguage"] == "ko"
+    assert len(res["bubbles"]) == 3
+    assert zh_calls == 1
+    # 1 probe call for bubble 0 + 1 batched call for bubbles 1 and 2 combined
+    assert ko_calls == 2

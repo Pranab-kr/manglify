@@ -259,7 +259,7 @@ export function selectNextChapterTargets(
   }
 
   const vh = viewportHeight > 0 ? viewportHeight : 900;
-  const nearBelowLimit = vh * 3.0;
+  const nearBelowLimit = vh * 4.5;
   const visible: Array<{ desc: RegisteredImageDescriptor; top: number }> = [];
   const nearBelow: Array<{ desc: RegisteredImageDescriptor; top: number }> = [];
   const above: Array<{ desc: RegisteredImageDescriptor; dist: number }> = [];

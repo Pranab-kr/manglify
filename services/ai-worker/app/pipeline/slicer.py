@@ -67,6 +67,10 @@ def compute_tile_windows(
     tile_idx = 0
     while y < image_height:
         y_end = min(image_height, y + tile_height)
+        # Absorb tiny trailing slivers (<= overlap) into the current tile instead of running an
+        # entire extra DBNet pass for a few dozen pixels at the bottom of a webtoon strip.
+        if y_end < image_height and (image_height - y_end) <= overlap:
+            y_end = image_height
         windows.append(TileWindow(tile_idx=tile_idx, y_start=y, y_end=y_end))
         if y_end == image_height:
             break
@@ -177,6 +181,14 @@ def deduplicate_tile_detections(
     ]
 
 
+def _is_blank_tile(tile_rgb: np.ndarray) -> bool:
+    """Fast O(pixels/16) check for uniform solid-color gutter tiles with no text strokes."""
+    sample = tile_rgb[::4, ::4]
+    if sample.size == 0:
+        return True
+    return int(sample.max()) - int(sample.min()) < 24
+
+
 def detect_tiled(
     rgb: np.ndarray,
     detect_fn: Callable[
@@ -186,6 +198,7 @@ def detect_tiled(
     *,
     tile_height: int = DEFAULT_TILE_HEIGHT,
     overlap: int = DEFAULT_TILE_OVERLAP,
+    skip_blank_tiles: bool = False,
     cancel_event: threading.Event | None = None,
 ) -> list[TileDetection]:
     """Run text detection over overlapping vertical windows and deduplicate across seams."""
@@ -197,6 +210,8 @@ def detect_tiled(
         if cancel_event is not None and cancel_event.is_set():
             raise InferenceCancelledError("Detection cancelled between tiles")
         tile_rgb = rgb[win.y_start : win.y_end, :]
+        if skip_blank_tiles and _is_blank_tile(tile_rgb):
+            continue
         boxes, polys, scores = detect_fn(tile_rgb)
         for idx, box in enumerate(boxes):
             x1 = max(0, min(width - 1, int(box[0])))
