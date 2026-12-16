@@ -1074,4 +1074,88 @@ describe("router fallback and provenance isolation", () => {
     expect(seenBodies[1]?.response_format).toBeUndefined();
     expect(autoStripRes.lines).toHaveLength(2);
   });
+
+  it("splits large failing full-page batches into sub-batches within attempt cap and parses alternate text fields / reasoning fallback", async () => {
+    const provider = makeProvider({ jsonMode: "auto" });
+
+    // 1. Alternate text key ("translation") and reasoning_content JSON fallback when content is empty
+    const altReq = makeRequest({
+      lines: [
+        { id: "page-alt::b1", text: "설마." },
+        { id: "page-alt::b2", text: "오늘?" },
+      ],
+    });
+    const altRes = await translatePageWithDiagnostics(altReq, provider, {
+      network: "local-only",
+      consents: [makeGrant(provider)],
+      resolveCredential: () => null,
+      fetchImpl: async () =>
+        jsonResponse({
+          id: "chatcmpl-alt",
+          object: "chat.completion",
+          model: provider.model,
+          choices: [
+            {
+              index: 0,
+              message: {
+                role: "assistant",
+                content: "",
+                reasoning_content:
+                  'Translating carefully.\n{"lines":[{"id":"b1","translation":"No way."},{"id":"b2","english":"Today?"}]}',
+              },
+              finish_reason: "stop",
+            },
+          ],
+        }),
+    });
+    expect(altRes.diagnostics.totalAttempts).toBe(1);
+    expect(altRes.response.lines).toEqual([
+      { id: "page-alt::b1", text: "No way." },
+      { id: "page-alt::b2", text: "Today?" },
+    ]);
+
+    // 2. Large 6-line full-page batch fails/truncates as 1 giant call, recovers via two 3-line halves
+    const bigReq = makeRequest({
+      lines: [
+        { id: "page-big::b1", text: "하나" },
+        { id: "page-big::b2", text: "둘" },
+        { id: "page-big::b3", text: "셋" },
+        { id: "page-big::b4", text: "넷" },
+        { id: "page-big::b5", text: "다섯" },
+        { id: "page-big::b6", text: "여섯" },
+      ],
+    });
+    const batchSizes: number[] = [];
+    const splitRes = await translatePageWithDiagnostics(bigReq, provider, {
+      network: "local-only",
+      consents: [makeGrant(provider)],
+      resolveCredential: () => null,
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          messages: Array<{ role: string; content: string }>;
+        };
+        const userPayload = JSON.parse(
+          body.messages.find((m) => m.role === "user")?.content ?? "{}",
+        ) as { lines: Array<{ id: string; text: string }> };
+        batchSizes.push(userPayload.lines.length);
+        if (userPayload.lines.length > 3) {
+          // Simulate model choking / returning truncated non-JSON when given too many lines at once
+          return jsonResponse(
+            chatOkBody("Sure, here are the translations...", { finishReason: "length" }),
+          );
+        }
+        return jsonResponse(
+          chatOkBody(
+            JSON.stringify({
+              lines: userPayload.lines.map((l) => ({ id: l.id, text: `EN:${l.text}` })),
+            }),
+          ),
+        );
+      },
+    });
+    expect(batchSizes).toEqual([6, 3, 3]);
+    expect(splitRes.diagnostics.totalAttempts).toBe(3);
+    expect(splitRes.response.failures).toEqual([]);
+    expect(splitRes.response.lines).toHaveLength(6);
+  });
 });

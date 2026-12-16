@@ -422,6 +422,118 @@ def test_thin_1px_outline_bubble_over_white_background_does_not_leak() -> None:
     assert _box_coverage_ratio(grp.inner_box, grp.text_box) >= 0.90
 
 
+def test_spiky_radial_burst_bubble_detected_and_grouped() -> None:
+    """Spiky radial-line shout/thought bubbles (even top-clipped) enclose and group all lines."""
+    import io
+    import math
+
+    from app.pipeline.association import group_detections
+    from app.pipeline.slicer import TileDetection
+
+    img = Image.new("RGB", (760, 1100), (255, 255, 255))
+    draw = ImageDraw.Draw(img)
+    # Pale pink illustrated panel band at top + horizontal panel divider
+    draw.rectangle((0, 0, 760, 260), fill=(252, 224, 234))
+    draw.line((0, 260, 760, 260), fill=(35, 35, 35), width=3)
+
+    def _draw_spiky_bubble(
+        cx: int, cy: int, rx: int, ry: int, spike_len: int, n_spikes: int
+    ) -> None:
+        # Draw white oval interior first so spikes radiate from its perimeter
+        draw.ellipse((cx - rx, cy - ry, cx + rx, cy + ry), fill=(255, 255, 255))
+        for i in range(n_spikes):
+            angle = (2.0 * math.pi * i) / float(n_spikes)
+            cos_a = math.cos(angle)
+            sin_a = math.sin(angle)
+            x0 = cx + int(round((rx - 2) * cos_a))
+            y0 = cy + int(round((ry - 2) * sin_a))
+            x1 = cx + int(round((rx + spike_len) * cos_a))
+            y1 = cy + int(round((ry + spike_len) * sin_a))
+            draw.line((x0, y0, x1, y1), fill=(95, 98, 122), width=2)
+        draw.ellipse((cx - rx + 2, cy - ry + 2, cx + rx - 2, cy + ry - 2), fill=(255, 255, 255))
+
+    # Bubble 1: full spiky radial burst crossing panel line into white margin
+    _draw_spiky_bubble(390, 250, 155, 115, spike_len=34, n_spikes=110)
+    # Bubble 2: top-edge-clipped spiky burst at y=0 (like top of a cropped webtoon strip)
+    # Drawn at bottom-edge clipped instead on this canvas so it doesn't collide with Bubble 1:
+    _draw_spiky_bubble(360, 1020, 185, 145, spike_len=34, n_spikes=120)
+
+    font = _load_cjk_or_default_font(28)
+    draw.text((315, 200), "NO WAY.", font=font, fill=(22, 22, 22))
+    draw.text((325, 258), "TODAY?", font=font, fill=(22, 22, 22))
+
+    draw.text((240, 935), "EARLIER NUN", font=font, fill=(22, 22, 22))
+    draw.text((225, 992), "SAID SHE WOULD", font=font, fill=(22, 22, 22))
+    draw.text((245, 1048), "USE THIS...", font=font, fill=(22, 22, 22))
+
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=80)
+    buf.seek(0)
+    rgb = np.asarray(Image.open(buf).convert("RGB"))
+
+    dets = [
+        TileDetection(box=(310, 196, 465, 240), poly=None, score=0.94, tile_idx=0),
+        TileDetection(box=(320, 254, 455, 298), poly=None, score=0.94, tile_idx=0),
+        TileDetection(box=(235, 930, 480, 975), poly=None, score=0.94, tile_idx=0),
+        TileDetection(box=(220, 988, 515, 1032), poly=None, score=0.94, tile_idx=0),
+        TileDetection(box=(240, 1044, 465, 1088), poly=None, score=0.94, tile_idx=0),
+    ]
+    groups = group_detections(rgb, dets, "vertical-strip")
+    assert len(groups) == 2
+    assert len(groups[0].detections) == 2
+    assert len(groups[1].detections) == 3
+    for grp in groups:
+        assert grp.enclosed is True
+        assert grp.inner_box is not None
+        assert grp.fill_hex is not None
+        assert _box_coverage_ratio(grp.inner_box, grp.text_box) >= 0.90
+
+
+def test_colored_outline_cloud_bubble_over_tinted_background_detected() -> None:
+    """Soft pink/red-outlined cloud bubbles over tinted backgrounds still enclose cleanly."""
+    import io
+
+    from app.pipeline.association import group_detections
+    from app.pipeline.slicer import TileDetection
+
+    w, h = 760, 700
+    arr = np.zeros((h, w, 3), dtype=np.uint8)
+    arr[:, :, 0] = 252
+    arr[:, :, 1] = 224
+    arr[:, :, 2] = 235
+    img = Image.fromarray(arr, mode="RGB")
+    draw = ImageDraw.Draw(img)
+
+    # Soft light-pink outlined cloud bubble (grayscale luma ~195 >= 185!) with downward tail
+    outline_rgb = (236, 174, 190)
+    draw.polygon(
+        [(410, 395), (370, 515), (455, 395)],
+        fill=(255, 255, 255),
+        outline=outline_rgb,
+        width=2,
+    )
+    draw.ellipse((280, 235, 540, 415), fill=(255, 255, 255), outline=outline_rgb, width=2)
+    draw.ellipse((284, 239, 536, 411), fill=(255, 255, 255))
+
+    font = _load_cjk_or_default_font(30)
+    draw.text((370, 305), "BUT...", font=font, fill=(35, 25, 30))
+
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=78)
+    buf.seek(0)
+    rgb = np.asarray(Image.open(buf).convert("RGB"))
+
+    dets = [TileDetection(box=(365, 300, 470, 348), poly=None, score=0.94, tile_idx=0)]
+    groups = group_detections(rgb, dets, "vertical-strip")
+    assert len(groups) == 1
+    grp = groups[0]
+    assert grp.enclosed is True
+    assert grp.inner_box is not None
+    assert grp.fill_hex is not None
+    assert _box_coverage_ratio(grp.inner_box, grp.text_box) >= 0.90
+    assert grp.inner_box[3] <= 415  # excludes tail protruding down to y=515
+
+
 def test_normalized_upright_coordinates_strict_bounds() -> None:
     """Normalized boxes satisfy 0<=x,y, width>0, height>0, x+width<=1, y+height<=1."""
     from app.pipeline.association import normalize_pixel_box

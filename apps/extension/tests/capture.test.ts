@@ -12,7 +12,12 @@ import {
 import { BackgroundOrchestrator } from "../src/jobs.js";
 import { PermissionRegistry } from "../src/permissions.js";
 import type { BrowserApiAdapter } from "../src/protocol.js";
-import { computeElementContentRect, isReaderCandidate, ReaderScanner } from "../src/scanner.js";
+import {
+  computeElementContentRect,
+  isReaderCandidate,
+  ReaderScanner,
+  selectViewportReaderTargets,
+} from "../src/scanner.js";
 
 function makeTinyPngBytes(width = 2, height = 2): Uint8Array<ArrayBuffer> {
   // Valid 1x1 PNG bytes are sufficient for mock decode tests when createImageBitmap is stubbed,
@@ -487,5 +492,41 @@ describe("Content discovery, filtering, bounded capture, and visible-area crop m
     await expect(
       cropCapturedImageBytes(makeTinyPngBytes(10, 10), { x: 0, y: 0, width: 0, height: 10 }),
     ).rejects.toThrow();
+  });
+
+  it("filters linked horizontal banner ads and selects currently visible vertical-strip panels", () => {
+    document.body.innerHTML = `
+      <main>
+        <a href="https://ads.example"><img id="ad-banner" src="https://ads.example/banner.jpg" width="728" height="200" /></a>
+        <img id="p1" src="https://cdn.example/1.jpg" width="800" height="1400" />
+        <img id="p2" src="https://cdn.example/2.jpg" width="800" height="1400" />
+        <img id="p3" src="https://cdn.example/3.jpg" width="800" height="1400" />
+      </main>
+    `;
+    const ad = document.getElementById("ad-banner") as HTMLImageElement;
+    const p1 = document.getElementById("p1") as HTMLImageElement;
+    const p2 = document.getElementById("p2") as HTMLImageElement;
+    const p3 = document.getElementById("p3") as HTMLImageElement;
+    ad.getBoundingClientRect = () => new DOMRect(0, 0, 728, 200);
+    p1.getBoundingClientRect = () => new DOMRect(0, -1600, 800, 1400);
+    p2.getBoundingClientRect = () => new DOMRect(0, -100, 800, 1400);
+    p3.getBoundingClientRect = () => new DOMRect(0, 1300, 800, 1400);
+
+    expect(isReaderCandidate(ad)).toBe(false);
+    expect(isReaderCandidate(p1)).toBe(true);
+
+    let scanned: import("../src/protocol.js").RegisteredImageDescriptor[] = [];
+    const scanner = new ReaderScanner(document, {
+      onScan: (imgs) => {
+        scanned = imgs;
+      },
+    });
+    scanner.scanNow();
+    expect(scanned).toHaveLength(3);
+
+    const targets = selectViewportReaderTargets(scanned, (id) => scanner.getElementById(id), 900);
+    expect(targets).toHaveLength(1);
+    expect(targets[0]?.url).toContain("/2.jpg");
+    scanner.destroy();
   });
 });

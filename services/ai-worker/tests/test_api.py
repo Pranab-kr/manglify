@@ -378,6 +378,27 @@ async def test_origin_allowlist_remote_auth_forbidden_params_and_sanitized_error
         assert r_ok_origin.status_code == 200
         assert r_ok_origin.headers.get("access-control-allow-origin") == "http://localhost:3000"
 
+        # Valid browser extension origins on loopback -> 200 + exact echoed ACAO header
+        for ext_origin in (
+            "chrome-extension://abcdefghijklmnopabcdefghijklmnop",
+            "moz-extension://12345678-1234-4123-8123-123456789abc",
+        ):
+            r_ext = await client.post(
+                "/api/v1/ocr?sourceLang=auto&readingDirection=rtl&cleaning=solid",
+                content=png,
+                headers={"Content-Type": "image/png", "Origin": ext_origin},
+            )
+            assert r_ext.status_code == 200
+            assert r_ext.headers.get("access-control-allow-origin") == ext_origin
+
+        # Malformed extension origin -> 403 forbidden
+        r_bad_ext = await client.post(
+            "/api/v1/ocr?sourceLang=auto&readingDirection=rtl&cleaning=solid",
+            content=png,
+            headers={"Content-Type": "image/png", "Origin": "chrome-extension://evil-origin"},
+        )
+        assert r_bad_ext.status_code == 403
+
         # Extra / forbidden provider query params -> 400 invalid_options
         for query in (
             "sourceLang=auto&readingDirection=rtl&cleaning=solid&apiKey=sk-secret",

@@ -25,7 +25,11 @@ import type {
   SanitizedJobMetadata,
   TranslationScope,
 } from "../../src/protocol.js";
-import { computeElementContentRect, ReaderScanner } from "../../src/scanner.js";
+import {
+  computeElementContentRect,
+  ReaderScanner,
+  selectViewportReaderTargets,
+} from "../../src/scanner.js";
 
 interface ContentRuntimeGlobal {
   __manglifyContentActive?: {
@@ -85,7 +89,10 @@ export default defineContentScript({
     >();
     const editRevisions = new Map<string, number>();
 
-    const stylesheetUrl = `${browser.runtime.getURL("/").replace(/\/+$/, "")}/content-scripts/content.css`;
+    // Call runtime.getURL with the exact web_accessible_resources path so Chrome MV3
+    // returns the dynamic URL when use_dynamic_url: true is enabled.
+    const getRuntimeUrl = browser.runtime.getURL as (path: string) => string;
+    const stylesheetUrl = getRuntimeUrl("content-scripts/content.css");
     const mounted = mountOverlayShadowDom({ stylesheetUrl });
     const reactRoot: Root = createRoot(mounted.mountNode);
 
@@ -113,13 +120,20 @@ export default defineContentScript({
 
     async function runTranslate(): Promise<void> {
       errorNotice = null;
-      const targets = scope === "chapter" ? latestDescriptors : latestDescriptors.slice(0, 1);
+      const targets =
+        scope === "chapter"
+          ? latestDescriptors
+          : scope === "region"
+            ? selectViewportReaderTargets(latestDescriptors, (id) =>
+                scanner.getElementById(id),
+              ).slice(0, 1)
+            : selectViewportReaderTargets(latestDescriptors, (id) => scanner.getElementById(id));
 
       if (targets.length === 0) {
         errorNotice = {
           code: "no_reader_images",
           message:
-            "No reader images found automatically. Use Select Region + Preview Visible Crop to translate a visible area.",
+            "No manga images were found on this page yet. Scroll to a comic image and click Translate again.",
         };
         render();
         return;
@@ -128,6 +142,13 @@ export default defineContentScript({
       for (const target of targets) {
         const el = scanner.getElementById(target.id);
         if (!el) continue;
+
+        const targetW = Math.max(1, target.naturalWidth || target.width);
+        const targetH = Math.max(1, target.naturalHeight || target.height);
+        const effectiveReadingDirection: ReadingDirection =
+          readingDirection === "rtl" && (targetH / targetW >= 1.75 || latestDescriptors.length >= 4)
+            ? "vertical-strip"
+            : readingDirection;
 
         progress = {
           sourceId: target.id,
@@ -178,7 +199,7 @@ export default defineContentScript({
                 cropBoundsInSource: scope === "region" ? manualSelection : undefined,
               }),
           sourceLang,
-          readingDirection,
+          readingDirection: effectiveReadingDirection,
           cleaning,
         });
 
@@ -187,6 +208,11 @@ export default defineContentScript({
           target.id,
           captureRes.status === "needs_background_cdn" ? captureRes.origin : undefined,
         );
+
+        // Stop immediately when blocked on missing CDN/worker/provider permissions
+        if (!res.ok) {
+          break;
+        }
       }
     }
 

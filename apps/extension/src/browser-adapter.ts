@@ -77,3 +77,43 @@ export async function sendExtensionMessage<T extends ExtensionResponse = Extensi
 ): Promise<T> {
   return (await browser.runtime.sendMessage(message)) as T;
 }
+
+/**
+ * Request an optional host permission directly from a privileged extension UI page
+ * (Options or Popup) so Chrome/Edge/Firefox preserve the required user gesture.
+ */
+export async function requestOriginHostPermissionInUserGesture(
+  rawUrlOrOrigin: string,
+): Promise<{ granted: boolean; pattern: string; error?: string }> {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrlOrOrigin.trim());
+  } catch {
+    return { granted: false, pattern: "", error: "Invalid URL." };
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return {
+      granted: false,
+      pattern: "",
+      error: `Unsupported URL scheme "${parsed.protocol}".`,
+    };
+  }
+  const pattern = `${parsed.protocol}//${parsed.hostname}/*`;
+  if (!browser.permissions) {
+    return { granted: false, pattern, error: "Browser permissions API unavailable." };
+  }
+  try {
+    const already = await browser.permissions.contains({ origins: [pattern] });
+    if (already) {
+      return { granted: true, pattern };
+    }
+    const granted = await browser.permissions.request({ origins: [pattern] });
+    return { granted: Boolean(granted), pattern };
+  } catch (err) {
+    return {
+      granted: false,
+      pattern,
+      error: err instanceof Error ? err.message : "Permission request failed.",
+    };
+  }
+}

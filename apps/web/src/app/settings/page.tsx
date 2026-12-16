@@ -210,7 +210,7 @@ export default function SettingsPage() {
       route: inferredRoute,
       mode: providerModeDraft,
       jsonMode: effectiveJsonMode,
-      timeoutMs: existing?.timeoutMs ?? 30_000,
+      timeoutMs: Math.max(90_000, existing?.timeoutMs ?? 90_000),
       maxConcurrency: existing?.maxConcurrency ?? (inferredRoute === "loopback" ? 1 : 2),
     };
 

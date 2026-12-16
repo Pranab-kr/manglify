@@ -899,9 +899,12 @@ export function WebWorkspaceProvider({ children }: { children: React.ReactNode }
             const pageOrigin =
               typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:3000";
             const looksNetwork =
-              jobResult.error.code === "translation_failed" ||
-              jobResult.error.code === "ocr_failed" ||
-              /fetch|network|mixed/i.test(jobResult.error.message);
+              jobResult.error.code !== "refused" &&
+              jobResult.error.code !== "invalid" &&
+              (jobResult.error.code === "translation_failed" ||
+                jobResult.error.code === "ocr_failed" ||
+                jobResult.error.code === "unavailable" ||
+                /fetch|network|mixed/i.test(jobResult.error.message));
             const diagnosis =
               looksNetwork && targetUrl
                 ? diagnoseBlockedOriginOrMixedContent({

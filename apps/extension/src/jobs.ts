@@ -596,11 +596,16 @@ export class BackgroundOrchestrator {
       ...(signal ? { signal } : {}),
     });
     if (!res.ok) {
+      if (res.status === 403) {
+        throw new Error(
+          `Image server (${parsedUrl.origin}) blocked direct download (HTTP 403). Try the Manglify Web Reader or use Crop → Preview Visible Crop.`,
+        );
+      }
       throw new Error(`Registered image fetch failed with HTTP ${res.status}.`);
     }
     const contentType = res.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() ?? "";
     const mimeType: "image/png" | "image/jpeg" | "image/webp" =
-      contentType === "image/jpeg"
+      contentType === "image/jpeg" || contentType === "image/jpg"
         ? "image/jpeg"
         : contentType === "image/webp"
           ? "image/webp"
@@ -665,6 +670,7 @@ export class BackgroundOrchestrator {
       if (!descriptor.sameOrigin || descriptor.origin !== session.origin) {
         const cdnAccess = await this.registry.hasCdnAccess(descriptor.origin);
         if (!cdnAccess.allowed) {
+          session.blockedCdnOrigin = descriptor.origin;
           return {
             status: "blocked",
             code: "cdn_permission_denied",
@@ -674,6 +680,7 @@ export class BackgroundOrchestrator {
           };
         }
       }
+      session.blockedCdnOrigin = undefined;
       pendingDescriptor = descriptor;
     }
 
@@ -1465,6 +1472,12 @@ export class BackgroundOrchestrator {
           if (!res.granted) {
             return { ok: false, code: "permission_denied", message: res.reason ?? "Denied." };
           }
+          const grantedOrigin = normalizeOrigin(msg.origin);
+          for (const sess of this.sessions.values()) {
+            if (sess.blockedCdnOrigin === grantedOrigin) {
+              sess.blockedCdnOrigin = undefined;
+            }
+          }
         } else if (msg.role === "worker") {
           const ok = await this.registry.setWorkerConsent(
             true,
@@ -1625,6 +1638,9 @@ export class BackgroundOrchestrator {
           baseFetch: this.baseFetch,
         });
         const health = await checkWorkerHealth({ ...worker, authToken: token }, network, guarded);
+        if (health.pipelineVersion) {
+          await this.registry.syncWorkerPipelineVersion(health.pipelineVersion);
+        }
         return { ok: true, kind: "data", data: health };
       }
 

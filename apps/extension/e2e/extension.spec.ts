@@ -338,6 +338,7 @@ test.describe("Manglify built Chrome MV3 extension E2E", () => {
       await optionsPage.getByTestId("options-fetch-models").click();
       await expect(optionsPage.getByTestId("options-status")).toContainText("Fetched 1 model");
 
+      await optionsPage.getByTestId("options-advanced-toggle").click();
       await optionsPage.getByTestId("options-preview-test").click();
       await expect(optionsPage.getByTestId("options-test-preview")).toContainText("qwen2.5:7b");
       await optionsPage.getByTestId("options-send-test").click();
@@ -375,16 +376,19 @@ test.describe("Manglify built Chrome MV3 extension E2E", () => {
       const bubbleLoc = readerPage.locator('[data-manglify-root="true"] [data-region-id$="::b1"]');
       await expect(bubbleLoc).toContainText(/Japanese line\s*translated/);
       await expect(bubbleLoc).toHaveCSS("pointer-events", "none");
+      await expect(bubbleLoc).toHaveCSS("position", "absolute");
       expect(ocrCalls).toBe(callsBeforePages.ocr + 1);
       expect(llmCalls).toBe(callsBeforePages.llm + 1);
 
-      // Resize viewport -> bubble box updates
+      // Resize viewport -> bubble box updates and sits inside the bubble region (not stacked at 0,0)
       const boxBefore = await bubbleLoc.boundingBox();
       await readerPage.setViewportSize({ width: 760, height: 700 });
       await readerPage.waitForTimeout(150);
       const boxAfter = await bubbleLoc.boundingBox();
       expect(boxBefore).not.toBeNull();
       expect(boxAfter).not.toBeNull();
+      expect((boxBefore?.x ?? 0) > 40).toBe(true);
+      expect((boxBefore?.y ?? 0) > 60).toBe(true);
 
       // Compare toggle & Hold Original make ZERO network calls
       const beforeCompareTotal = ocrCalls + llmCalls;

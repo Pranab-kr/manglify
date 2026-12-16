@@ -36,6 +36,7 @@ __pycache__/
 *.egg-info/
 
 # Node / workspace artifacts
+apps/web/AGENTS.md
 node_modules/
 dist/
 .turbo/

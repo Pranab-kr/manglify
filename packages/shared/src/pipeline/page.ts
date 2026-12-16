@@ -1238,11 +1238,25 @@ export async function translateSource(
   const allFailed = completedCount === 0 && failedCount > 0;
   const finalStage: PageJobStage = allFailed ? "failed" : "completed";
 
+  let pageTranslationError: { stage: "translation"; code: string; message: string } | undefined;
+  if (allFailed) {
+    const firstFailed = regions.find((r) => r.status === "failed");
+    const code = firstFailed?.failureCode ?? "translation_failed";
+    const message =
+      code === "refused"
+        ? "The AI provider declined to translate this page. Original artwork preserved."
+        : code === "unavailable"
+          ? "The AI provider timed out, rate-limited, or rejected the request. Check Settings or try again."
+          : "The AI provider returned an unexpected response for this page. Click Retry Failed to try again.";
+    pageTranslationError = { stage: "translation", code, message };
+  }
+
   const prog = emitProgress({
     stage: finalStage,
     totalRegions: regions.length,
     completedRegions: completedCount,
     failedRegions: failedCount,
+    ...(pageTranslationError ? { message: pageTranslationError.message } : {}),
   });
 
   return {
@@ -1258,6 +1272,7 @@ export async function translateSource(
     regions,
     originalPreserved: completedCount === 0,
     progress: prog,
+    ...(pageTranslationError ? { error: pageTranslationError } : {}),
     metrics: {
       ocrMs,
       translateMs,

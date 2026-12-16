@@ -15,6 +15,8 @@ const NON_READER_ANCESTOR_SELECTOR =
   "header, nav, footer, button, [role='navigation'], [role='banner']";
 const NON_READER_TOKEN_RE =
   /(?:^|[\s_-])(avatar|icon|emoji|badge|favicon|logo|spinner|thumb)(?:$|[\s_-])/i;
+const BANNER_AD_TOKEN_RE =
+  /(?:^|[\s_./-])(banner|advert|ads|sponsor|promo|affiliate|popup)(?:$|[\s_./-])/i;
 
 function getElementDimensions(el: Element): {
   renderedWidth: number;
@@ -126,7 +128,59 @@ export function isReaderCandidate(el: Element, options: CandidateFilterOptions =
     return false;
   }
 
+  // Skip wide thin promotional/banner ads (e.g. 728x200 site ads above a chapter)
+  const isWideThinBanner = width > height * 2.1 && height < 320;
+  if (isWideThinBanner) {
+    const insideLink = Boolean(el.closest("a[href]"));
+    if (insideLink || BANNER_AD_TOKEN_RE.test(`${hintText} ${url ?? ""}`)) {
+      return false;
+    }
+  }
+
   return true;
+}
+
+/**
+ * Select the reader image(s) currently visible in the viewport for "This Page" translation.
+ * On single-page readers this picks the active page; on vertical manhwa strips it translates
+ * the visible panel images on screen instead of always re-translating image #0 at the top.
+ */
+export function selectViewportReaderTargets(
+  descriptors: readonly RegisteredImageDescriptor[],
+  getElement: (id: string) => HTMLElement | undefined,
+  viewportHeight = typeof window !== "undefined" ? window.innerHeight || 0 : 0,
+): RegisteredImageDescriptor[] {
+  if (descriptors.length <= 1 || viewportHeight <= 0) {
+    return descriptors.slice(0, 1);
+  }
+
+  const visible: RegisteredImageDescriptor[] = [];
+  let nearest: { desc: RegisteredImageDescriptor; dist: number } | null = null;
+  const viewMid = viewportHeight / 2;
+
+  for (const desc of descriptors) {
+    const el = getElement(desc.id);
+    const rect = el ? el.getBoundingClientRect() : null;
+    const top = rect ? rect.top : desc.rect.y;
+    const height = rect && rect.height > 0 ? rect.height : desc.rect.height;
+    const bottom = top + height;
+
+    if (height > 0 && bottom > 24 && top < viewportHeight - 24) {
+      visible.push(desc);
+    }
+
+    const center = top + height / 2;
+    const dist = Math.abs(center - viewMid);
+    if (!nearest || dist < nearest.dist) {
+      nearest = { desc, dist };
+    }
+  }
+
+  if (visible.length > 0) {
+    // Cap per-click visible target list cleanly at 4 stacked strip images
+    return visible.slice(0, 4);
+  }
+  return nearest ? [nearest.desc] : descriptors.slice(0, 1);
 }
 
 export function computeElementContentRect(el: HTMLElement): ContentRectResult {

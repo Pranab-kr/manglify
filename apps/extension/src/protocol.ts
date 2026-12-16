@@ -39,6 +39,7 @@ export interface ActiveTabSession {
   origin: string;
   activatedBy: ActivationMethod;
   activatedAt: number;
+  blockedCdnOrigin?: string | undefined;
   pendingIntent?:
     | {
         scope: TranslationScope;

@@ -180,7 +180,7 @@ def _is_borderless_multiline_pair(
     gap_y = lower[1] - upper[3]
     min_h = min(ha, hb)
     max_h = max(ha, hb)
-    if gap_y < -int(0.25 * min_h) or gap_y > int(0.70 * max_h):
+    if gap_y < -int(0.25 * min_h) or gap_y > int(0.95 * max_h):
         return False
 
     overlap_x = min(upper[2], lower[2]) - max(upper[0], lower[0])

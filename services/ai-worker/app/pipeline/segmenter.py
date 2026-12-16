@@ -403,6 +403,10 @@ def estimate_bubble_interior(
     # Use the 60th percentile so sparse white text strokes over dark art never mimic a white bubble
     bg_luma = float(np.percentile(t_gray, 60))
     is_light_bubble = bg_luma >= 180.0
+    local_tx1, local_ty1 = tx1 - rx1, ty1 - ry1
+    local_tx2, local_ty2 = tx2 - rx1, ty2 - ry1
+    page_area = float(max(1, w * h))
+    text_area = float(max(1, (tx2 - tx1) * (ty2 - ty1)))
 
     if not is_light_bubble:
         dark_bg = float(np.percentile(t_gray, 20))
@@ -417,7 +421,9 @@ def estimate_bubble_interior(
         color_dist = np.linalg.norm(roi.astype(np.float32) - bg_rgb_ref[None, None, :], axis=-1)
         uniform_mask = ((color_dist <= 28.0) & (bg_mask > 0)).astype(np.uint8)
         kernel_close = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
-        filled = cv2.morphologyEx(uniform_mask, cv2.MORPH_CLOSE, kernel_close)
+        filled_base = cv2.morphologyEx(uniform_mask, cv2.MORPH_CLOSE, kernel_close)
+        filled_pass1 = filled_base
+        tb_mask = np.zeros_like(filled_base)
     else:
         light_pixels = t_patch[t_gray >= 205]
         if len(light_pixels) < 10:
@@ -426,140 +432,205 @@ def estimate_bubble_interior(
         color_dist = np.linalg.norm(roi.astype(np.float32) - bg_rgb_ref[None, None, :], axis=-1)
         uniform_mask = ((color_dist <= 25.0) & (roi_gray >= 200)).astype(np.uint8)
         kernel_close = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
-        filled = cv2.morphologyEx(uniform_mask, cv2.MORPH_CLOSE, kernel_close)
-        tb_mask = np.zeros_like(filled)
-        tb_mask[ty1 - ry1 : ty2 - ry1, tx1 - rx1 : tx2 - rx1] = 1
-        # Preserve thin 1-2px anti-aliased JPEG speech-bubble borders outside the seed box
-        outline = (roi_gray < 185) & (tb_mask == 0)
-        filled[outline] = 0
+        filled_base = cv2.morphologyEx(uniform_mask, cv2.MORPH_CLOSE, kernel_close)
+        tb_mask = np.zeros_like(filled_base)
+        tb_mask[local_ty1:local_ty2, local_tx1:local_tx2] = 1
+        # Preserve thin 1-2px dark or colored/pink speech-bubble borders outside the seed box
+        outline = ((roi_gray < 185) | (color_dist > 36.0)) & (tb_mask == 0)
+        filled_pass1 = filled_base.copy()
+        filled_pass1[outline] = 0
 
-    # Use 4-connectivity so thin 1px diagonal speech-bubble outlines never leak into page margins
-    _, labels, stats, _ = cv2.connectedComponentsWithStats(filled, connectivity=4)
-    local_tx1, local_ty1 = tx1 - rx1, ty1 - ry1
-    local_tx2, local_ty2 = tx2 - rx1, ty2 - ry1
-    tb_labels = labels[local_ty1:local_ty2, local_tx1:local_tx2]
-    nonzero = tb_labels[tb_labels > 0]
-    if len(nonzero) == 0:
-        return BubbleInterior(enclosed=False)
+    def _evaluate_candidate(
+        filled_mask: np.ndarray,
+        *,
+        spiky_barrier: np.ndarray | None = None,
+    ) -> BubbleInterior:
+        # 4-connectivity keeps thin 1px diagonal bubble borders from leaking into margins
+        _, labels, stats, _ = cv2.connectedComponentsWithStats(filled_mask, connectivity=4)
+        tb_labels = labels[local_ty1:local_ty2, local_tx1:local_tx2]
+        nonzero = tb_labels[tb_labels > 0]
+        if len(nonzero) == 0:
+            return BubbleInterior(enclosed=False)
 
-    vals, counts = np.unique(nonzero, return_counts=True)
-    comp_id = int(vals[int(np.argmax(counts))])
-    raw_comp_area = int(stats[comp_id, cv2.CC_STAT_AREA])
-    page_area = float(max(1, w * h))
-    # Reject blatantly huge page backgrounds before neck-splitting
-    if raw_comp_area > 0.45 * page_area:
-        return BubbleInterior(enclosed=False)
+        vals, counts = np.unique(nonzero, return_counts=True)
+        comp_id = int(vals[int(np.argmax(counts))])
+        raw_comp_area = int(stats[comp_id, cv2.CC_STAT_AREA])
+        # Reject blatantly huge page backgrounds before neck-splitting
+        if raw_comp_area > 0.45 * page_area:
+            return BubbleInterior(enclosed=False)
 
-    raw_comp_mask = (labels == comp_id).astype(np.uint8)
-    # Fill internal text-stroke holes so sibling lines inside the same speech bubble
-    # never create false distance-transform valleys or carve out inner_box.
-    ext_contours, _ = cv2.findContours(raw_comp_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    solid_comp_mask = np.zeros_like(raw_comp_mask)
-    if ext_contours:
-        cv2.drawContours(solid_comp_mask, ext_contours, -1, 1, thickness=-1)
-    else:
-        solid_comp_mask = raw_comp_mask
-
-    comp_mask, sibling_mask = _split_joined_bubble_lobe(
-        solid_comp_mask, (local_tx1, local_ty1, local_tx2, local_ty2)
-    )
-
-    comp_ys, comp_xs = np.where(comp_mask > 0)
-    if len(comp_xs) < 64:
-        return BubbleInterior(enclosed=False)
-    comp_area = int(len(comp_xs))
-    cx = int(np.min(comp_xs))
-    cy = int(np.min(comp_ys))
-    cw = int(np.max(comp_xs)) - cx + 1
-    ch = int(np.max(comp_ys)) - cy + 1
-
-    text_area = float(max(1, (tx2 - tx1) * (ty2 - ty1)))
-    rectangularity = float(comp_area) / float(max(1, cw * ch))
-    contour_box = (rx1 + cx, ry1 + cy, rx1 + cx + cw, ry1 + cy + ch)
-
-    # Reject open page background, full panels, and tiny fragments smaller than the text itself
-    if comp_area > 0.25 * page_area:
-        return BubbleInterior(enclosed=False)
-    if (
-        comp_area < 1.10 * text_area
-        or cw < int((tx2 - tx1) * 0.88)
-        or ch < int((ty2 - ty1) * 0.88)
-    ):
-        return BubbleInterior(enclosed=False)
-
-    touches_left = cx == 0 and rx1 == 0
-    touches_top = cy == 0 and ry1 == 0
-    touches_right = cx + cw >= roi.shape[1] and rx2 == w
-    touches_bottom = cy + ch >= roi.shape[0] and ry2 == h
-    edges_touched = (
-        int(touches_left) + int(touches_top) + int(touches_right) + int(touches_bottom)
-    )
-    # Reject components touching 2+ image borders (page margins) or spanning most of an edge
-    if edges_touched >= 2:
-        return BubbleInterior(enclosed=False)
-    if (touches_top or touches_bottom) and cw >= int(w * 0.82):
-        return BubbleInterior(enclosed=False)
-    if (touches_left or touches_right) and ch >= int(h * 0.82):
-        return BubbleInterior(enclosed=False)
-    if (
-        cx == 0 or cy == 0 or cx + cw >= roi.shape[1] or cy + ch >= roi.shape[0]
-    ) and comp_area > 0.12 * page_area:
-        return BubbleInterior(enclosed=False)
-    if rectangularity >= 0.86 and comp_area >= 0.10 * page_area and comp_area / text_area >= 7.0:
-        return BubbleInterior(enclosed=False)
-    if comp_area >= 0.08 * page_area and comp_area / text_area >= 18.0:
-        return BubbleInterior(enclosed=False)
-    if panels and any(box_iou(contour_box, p.box) >= 0.72 for p in panels):
-        return BubbleInterior(enclosed=False)
-
-    # Use a 1-pixel outer boundary ring so thin 1-2px outlines over white pages are not diluted
-    dilated = cv2.dilate(comp_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
-    ring = (dilated - comp_mask) > 0
-    if sibling_mask is not None:
-        # Exclude the synthetic cut seam shared with a joined sibling bubble lobe
-        sibling_seam = cv2.dilate(
-            sibling_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
+        raw_comp_mask = (labels == comp_id).astype(np.uint8)
+        # Fill internal text-stroke holes so sibling lines inside the same speech bubble
+        # never create false distance-transform valleys or carve out inner_box.
+        ext_contours, _ = cv2.findContours(
+            raw_comp_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
         )
-        ring = ring & (sibling_seam == 0)
-    if not np.any(ring):
-        return BubbleInterior(enclosed=False)
-    ring_gray = roi_gray[ring]
-    border_ratio = (
-        float(np.mean(ring_gray < 190)) if is_light_bubble else float(np.mean(ring_gray > 140))
+        solid_comp_mask = np.zeros_like(raw_comp_mask)
+        if ext_contours:
+            cv2.drawContours(solid_comp_mask, ext_contours, -1, 1, thickness=-1)
+        else:
+            solid_comp_mask = raw_comp_mask
+
+        comp_mask, sibling_mask = _split_joined_bubble_lobe(
+            solid_comp_mask, (local_tx1, local_ty1, local_tx2, local_ty2)
+        )
+
+        comp_ys, comp_xs = np.where(comp_mask > 0)
+        if len(comp_xs) < 64:
+            return BubbleInterior(enclosed=False)
+        comp_area = int(len(comp_xs))
+        cx = int(np.min(comp_xs))
+        cy = int(np.min(comp_ys))
+        cw = int(np.max(comp_xs)) - cx + 1
+        ch = int(np.max(comp_ys)) - cy + 1
+
+        rectangularity = float(comp_area) / float(max(1, cw * ch))
+        contour_box = (rx1 + cx, ry1 + cy, rx1 + cx + cw, ry1 + cy + ch)
+
+        # Reject open page background, full panels, and tiny fragments smaller than the text itself
+        if comp_area > 0.25 * page_area:
+            return BubbleInterior(enclosed=False)
+        if (
+            comp_area < 1.10 * text_area
+            or cw < int((tx2 - tx1) * 0.88)
+            or ch < int((ty2 - ty1) * 0.88)
+        ):
+            return BubbleInterior(enclosed=False)
+
+        touches_left = cx == 0 and rx1 == 0
+        touches_top = cy == 0 and ry1 == 0
+        touches_right = cx + cw >= roi.shape[1] and rx2 == w
+        touches_bottom = cy + ch >= roi.shape[0] and ry2 == h
+        edges_touched = (
+            int(touches_left) + int(touches_top) + int(touches_right) + int(touches_bottom)
+        )
+        # Reject components touching 2+ image borders (page margins) or spanning most of an edge
+        if edges_touched >= 2:
+            return BubbleInterior(enclosed=False)
+        if (touches_top or touches_bottom) and cw >= int(w * 0.82):
+            return BubbleInterior(enclosed=False)
+        if (touches_left or touches_right) and ch >= int(h * 0.82):
+            return BubbleInterior(enclosed=False)
+        if (
+            cx == 0 or cy == 0 or cx + cw >= roi.shape[1] or cy + ch >= roi.shape[0]
+        ) and comp_area > 0.12 * page_area:
+            return BubbleInterior(enclosed=False)
+        if (
+            rectangularity >= 0.86
+            and comp_area >= 0.10 * page_area
+            and comp_area / text_area >= 7.0
+        ):
+            return BubbleInterior(enclosed=False)
+        if comp_area >= 0.08 * page_area and comp_area / text_area >= 18.0:
+            return BubbleInterior(enclosed=False)
+        if panels and any(box_iou(contour_box, p.box) >= 0.72 for p in panels):
+            return BubbleInterior(enclosed=False)
+
+        # Use a 1-pixel outer boundary ring so thin 1-2px outlines over white pages are not diluted
+        dilated = cv2.dilate(comp_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
+        ring = (dilated - comp_mask) > 0
+        sibling_seam: np.ndarray | None = None
+        if sibling_mask is not None:
+            # Exclude the synthetic cut seam shared with a joined sibling bubble lobe
+            sibling_seam = cv2.dilate(
+                sibling_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
+            )
+            ring = ring & (sibling_seam == 0)
+        if not np.any(ring):
+            return BubbleInterior(enclosed=False)
+
+        if spiky_barrier is not None:
+            closed_ratio = float(np.mean(spiky_barrier[ring] > 0))
+            if closed_ratio < 0.70:
+                return BubbleInterior(enclosed=False)
+            # Confirm genuine unclosed radial-burst / dashed strokes surround >= 3 sides
+            band_dilated = cv2.dilate(
+                comp_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11))
+            )
+            band = (band_dilated - comp_mask) > 0
+            if sibling_seam is not None:
+                band = band & (sibling_seam == 0)
+            if not np.any(band):
+                return BubbleInterior(enclosed=False)
+            raw_contrast = (roi_gray < 210) | (color_dist > 32.0)
+            raw_band_ratio = float(np.mean(raw_contrast[band]))
+            if raw_band_ratio < 0.14:
+                return BubbleInterior(enclosed=False)
+            by, bx = np.where(band)
+            mid_x = cx + cw * 0.5
+            mid_y = cy + ch * 0.5
+            dx = bx.astype(np.float32) - mid_x
+            dy = by.astype(np.float32) - mid_y
+            horiz = np.abs(dx) >= np.abs(dy)
+            sectors = (
+                (~horiz) & (dy < 0),
+                (~horiz) & (dy >= 0),
+                horiz & (dx < 0),
+                horiz & (dx >= 0),
+            )
+            band_hits = raw_contrast[by, bx]
+            covered_sectors = 0
+            for sec in sectors:
+                if int(np.sum(sec)) >= 8 and float(np.mean(band_hits[sec])) >= 0.12:
+                    covered_sectors += 1
+            if covered_sectors < 3:
+                return BubbleInterior(enclosed=False)
+            border_ratio = closed_ratio
+        else:
+            ring_gray = roi_gray[ring]
+            if is_light_bubble:
+                ring_dist = color_dist[ring]
+                border_ratio = float(np.mean((ring_gray < 190) | (ring_dist > 32.0)))
+            else:
+                border_ratio = float(np.mean(ring_gray > 140))
+            if border_ratio < 0.60:
+                return BubbleInterior(enclosed=False)
+
+        comp_bg_mask = (comp_mask > 0) & (uniform_mask > 0)
+        if np.sum(comp_bg_mask) < 50:
+            return BubbleInterior(enclosed=False)
+        comp_std = float(np.mean(np.std(roi[comp_bg_mask], axis=0)))
+        if comp_std > 16.0:
+            return BubbleInterior(enclosed=False)
+
+        local_inner = compute_bubble_inner_box(
+            comp_mask, (local_tx1, local_ty1, local_tx2, local_ty2)
+        )
+        if local_inner is None:
+            return BubbleInterior(enclosed=False)
+
+        ix1 = rx1 + local_inner[0]
+        iy1 = ry1 + local_inner[1]
+        ix2 = rx1 + local_inner[2]
+        iy2 = ry1 + local_inner[3]
+
+        fill_rgb = np.median(roi[comp_bg_mask], axis=0)
+        fill_hex = _rgb_to_hex(fill_rgb)
+        ink_hex = "#111111" if float(np.mean(fill_rgb)) >= 128.0 else "#FFFFFF"
+
+        return BubbleInterior(
+            enclosed=True,
+            inner_box=(ix1, iy1, ix2, iy2),
+            contour_box=contour_box,
+            fill_hex=fill_hex,
+            ink_hex=ink_hex,
+            border_ratio=round(border_ratio, 3),
+            interior_std=round(comp_std, 3),
+            mask_roi=comp_mask,
+            roi_origin=(rx1, ry1),
+        )
+
+    pass1 = _evaluate_candidate(filled_pass1)
+    if pass1.enclosed or not is_light_bubble:
+        return pass1
+
+    # Pass 2: seal small 3-10px gaps between radial shout/thought burst spikes ("||||||")
+    raw_spiky_outline = (((roi_gray < 210) | (color_dist > 32.0)) & (tb_mask == 0)).astype(
+        np.uint8
     )
-    if border_ratio < 0.60:
-        return BubbleInterior(enclosed=False)
-
-    comp_bg_mask = (comp_mask > 0) & (uniform_mask > 0)
-    if np.sum(comp_bg_mask) < 50:
-        return BubbleInterior(enclosed=False)
-    comp_std = float(np.mean(np.std(roi[comp_bg_mask], axis=0)))
-    if comp_std > 16.0:
-        return BubbleInterior(enclosed=False)
-
-    local_inner = compute_bubble_inner_box(
-        comp_mask, (local_tx1, local_ty1, local_tx2, local_ty2)
-    )
-    if local_inner is None:
-        return BubbleInterior(enclosed=False)
-
-    ix1 = rx1 + local_inner[0]
-    iy1 = ry1 + local_inner[1]
-    ix2 = rx1 + local_inner[2]
-    iy2 = ry1 + local_inner[3]
-
-    fill_rgb = np.median(roi[comp_bg_mask], axis=0)
-    fill_hex = _rgb_to_hex(fill_rgb)
-    ink_hex = "#111111" if float(np.mean(fill_rgb)) >= 128.0 else "#FFFFFF"
-
-    return BubbleInterior(
-        enclosed=True,
-        inner_box=(ix1, iy1, ix2, iy2),
-        contour_box=contour_box,
-        fill_hex=fill_hex,
-        ink_hex=ink_hex,
-        border_ratio=round(border_ratio, 3),
-        interior_std=round(comp_std, 3),
-        mask_roi=comp_mask,
-        roi_origin=(rx1, ry1),
-    )
+    spiky_close_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (13, 13))
+    closed_spiky = cv2.morphologyEx(raw_spiky_outline, cv2.MORPH_CLOSE, spiky_close_k)
+    closed_spiky[tb_mask > 0] = 0
+    filled_pass2 = filled_base.copy()
+    filled_pass2[closed_spiky > 0] = 0
+    return _evaluate_candidate(filled_pass2, spiky_barrier=closed_spiky)

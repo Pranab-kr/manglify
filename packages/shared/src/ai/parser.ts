@@ -237,7 +237,13 @@ export function parseProviderChatResponse(
             )
             .join("")
         : "";
-  const cleaned = stripReasoningAndFences(rawContent);
+  const reasoningFallback =
+    rawContent.trim().length === 0 && message && typeof message.reasoning_content === "string"
+      ? message.reasoning_content
+      : "";
+  const cleaned = stripReasoningAndFences(
+    rawContent.trim().length > 0 ? rawContent : reasoningFallback,
+  );
 
   let parsedValue: unknown = null;
   let parsedObject: Record<string, unknown> | null = null;
@@ -342,7 +348,16 @@ export function parseProviderChatResponse(
     }
     const record = item as Record<string, unknown>;
     const rawId = typeof record.id === "string" ? record.id.trim() : null;
-    const text = typeof record.text === "string" ? record.text : null;
+    const text =
+      typeof record.text === "string"
+        ? record.text
+        : typeof record.translation === "string"
+          ? record.translation
+          : typeof record.translated === "string"
+            ? record.translated
+            : typeof record.english === "string"
+              ? record.english
+              : null;
 
     if (!rawId || text === null) {
       continue;

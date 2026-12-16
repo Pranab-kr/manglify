@@ -7,7 +7,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const MAX_RELAY_REQUEST_BYTES = 2 * 1024 * 1024;
-const MAX_RELAY_TIMEOUT_MS = 60_000;
+const MAX_RELAY_TIMEOUT_MS = 90_000;
 
 interface RelayRequestPayload {
   targetUrl?: unknown;

@@ -504,202 +504,222 @@ export async function translatePageWithDiagnostics(
     let paramStripRetried = false;
     let responseFormatStripRetried = false;
     let repairRetried = false;
+    let splitRetried = false;
     let activeOptionalParams = { ...baseOptionalParams };
     let includeResponseFormat = provider.jsonMode !== "off";
-    let pendingLines = [...batch.lines];
+    const subBatchQueue: Line[][] = [[...batch.lines]];
 
-    while (pendingLines.length > 0 && attempts < MAX_ATTEMPTS_PER_BATCH) {
-      if (signal?.aborted) {
-        throw new ProviderPolicyError("aborted", "Translation request aborted.");
-      }
-
-      // Re-verify authorization and consent before every outbound attempt
-      const auth = await authorizeProviderRequest(provider, context, operation, signal);
-
-      const remainingBudgetMs = Math.max(1, jobDeadlineMs - nowFn());
-      const attemptTimeoutMs = Math.min(provider.timeoutMs, remainingBudgetMs);
-      const {
-        signal: attemptSignal,
-        cleanup,
-        didTimeout,
-      } = combineAbortSignals(signal, attemptTimeoutMs);
-
-      attempts += 1;
-      totalAttempts += 1;
-
-      const batchRequest: TranslatePageRequest = {
-        ...batch,
-        lines: pendingLines,
-      };
-      const requestBody = createChatRequestBody(
-        provider,
-        batchRequest,
-        context,
-        activeOptionalParams,
-        includeResponseFormat,
-      );
-
-      let response: Response;
-      try {
-        response = await fetchImpl(auth.urls.chatCompletionsUrl, {
-          method: "POST",
-          headers: {
-            ...buildAuthHeaders(auth.apiKey),
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify(requestBody),
-          redirect: "error",
-          signal: attemptSignal,
-        });
-      } catch {
-        cleanup();
+    while (subBatchQueue.length > 0 && attempts < MAX_ATTEMPTS_PER_BATCH) {
+      let pendingLines = subBatchQueue.shift() ?? [];
+      while (pendingLines.length > 0 && attempts < MAX_ATTEMPTS_PER_BATCH) {
         if (signal?.aborted) {
           throw new ProviderPolicyError("aborted", "Translation request aborted.");
         }
-        lastErrorCategory = didTimeout() ? "timeout" : "network";
-        if (transientRetries < MAX_TRANSIENT_RETRIES && attempts < MAX_ATTEMPTS_PER_BATCH) {
-          const delayMs = 250 * 2 ** transientRetries;
-          if (nowFn() + delayMs <= jobDeadlineMs) {
-            transientRetries += 1;
-            await sleepFn(delayMs, signal);
-            continue;
-          }
-        }
-        for (const line of pendingLines) {
-          failureMap.set(line.id, "unavailable");
-        }
-        break;
-      }
 
-      cleanup();
+        // Re-verify authorization and consent before every outbound attempt
+        const auth = await authorizeProviderRequest(provider, context, operation, signal);
 
-      if (signal?.aborted) {
-        throw new ProviderPolicyError("aborted", "Translation request aborted.");
-      }
+        const remainingBudgetMs = Math.max(1, jobDeadlineMs - nowFn());
+        const attemptTimeoutMs = Math.min(provider.timeoutMs, remainingBudgetMs);
+        const {
+          signal: attemptSignal,
+          cleanup,
+          didTimeout,
+        } = combineAbortSignals(signal, attemptTimeoutMs);
 
-      if (response.status === 401 || response.status === 403) {
-        lastErrorCategory = "auth";
-        for (const line of pendingLines) {
-          failureMap.set(line.id, "unavailable");
-        }
-        break;
-      }
+        attempts += 1;
+        totalAttempts += 1;
 
-      if (response.status === 400 && provider.jsonMode === "auto") {
-        const errText = await response.text().catch(() => "");
-        const { rejectedParam, rejectedResponseFormat } = extractRejectedParameterName(
-          errText,
-          Object.keys(activeOptionalParams),
+        const batchRequest: TranslatePageRequest = {
+          ...batch,
+          lines: pendingLines,
+        };
+        const requestBody = createChatRequestBody(
+          provider,
+          batchRequest,
+          context,
+          activeOptionalParams,
+          includeResponseFormat,
         );
-        if (rejectedParam !== null) {
-          delete activeOptionalParams[rejectedParam];
-          strippedOptionalParameters.push(rejectedParam);
-          lastErrorCategory = "unavailable";
-          continue;
-        }
-        if (rejectedResponseFormat && includeResponseFormat && !responseFormatStripRetried) {
-          includeResponseFormat = false;
-          responseFormatStripRetried = true;
-          strippedOptionalParameters.push("response_format");
-          lastErrorCategory = "unavailable";
-          continue;
-        }
-        if (!paramStripRetried && Object.keys(activeOptionalParams).length > 0) {
-          strippedOptionalParameters.push(...Object.keys(activeOptionalParams));
-          activeOptionalParams = {};
-          paramStripRetried = true;
-          lastErrorCategory = "unavailable";
-          continue;
-        }
-      }
 
-      if (response.status === 429 || response.status >= 500) {
-        lastErrorCategory = response.status === 429 ? "rate_limit" : "unavailable";
-        if (transientRetries < MAX_TRANSIENT_RETRIES && attempts < MAX_ATTEMPTS_PER_BATCH) {
-          const delayMs = parseRetryAfterMs(response, nowFn(), transientRetries);
-          if (nowFn() + delayMs <= jobDeadlineMs) {
-            transientRetries += 1;
-            await sleepFn(delayMs, signal);
+        let response: Response;
+        try {
+          response = await fetchImpl(auth.urls.chatCompletionsUrl, {
+            method: "POST",
+            headers: {
+              ...buildAuthHeaders(auth.apiKey),
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify(requestBody),
+            redirect: "error",
+            signal: attemptSignal,
+          });
+        } catch {
+          cleanup();
+          if (signal?.aborted) {
+            throw new ProviderPolicyError("aborted", "Translation request aborted.");
+          }
+          const timedOut = didTimeout();
+          lastErrorCategory = timedOut ? "timeout" : "network";
+          if (
+            timedOut &&
+            !splitRetried &&
+            pendingLines.length >= 4 &&
+            attempts + 1 < MAX_ATTEMPTS_PER_BATCH
+          ) {
+            splitRetried = true;
+            const mid = Math.ceil(pendingLines.length / 2);
+            subBatchQueue.unshift(pendingLines.slice(0, mid), pendingLines.slice(mid));
+            pendingLines = [];
+            break;
+          }
+          if (transientRetries < MAX_TRANSIENT_RETRIES && attempts < MAX_ATTEMPTS_PER_BATCH) {
+            const delayMs = 250 * 2 ** transientRetries;
+            if (nowFn() + delayMs <= jobDeadlineMs) {
+              transientRetries += 1;
+              await sleepFn(delayMs, signal);
+              continue;
+            }
+          }
+          for (const line of pendingLines) {
+            failureMap.set(line.id, "unavailable");
+          }
+          pendingLines = [];
+          break;
+        }
+
+        cleanup();
+
+        if (signal?.aborted) {
+          throw new ProviderPolicyError("aborted", "Translation request aborted.");
+        }
+
+        if (response.status === 401 || response.status === 403) {
+          lastErrorCategory = "auth";
+          for (const line of pendingLines) {
+            failureMap.set(line.id, "unavailable");
+          }
+          pendingLines = [];
+          break;
+        }
+
+        if (response.status === 400 && provider.jsonMode === "auto") {
+          const errText = await response.text().catch(() => "");
+          const { rejectedParam, rejectedResponseFormat } = extractRejectedParameterName(
+            errText,
+            Object.keys(activeOptionalParams),
+          );
+          if (rejectedParam !== null) {
+            delete activeOptionalParams[rejectedParam];
+            strippedOptionalParameters.push(rejectedParam);
+            lastErrorCategory = "unavailable";
+            continue;
+          }
+          if (rejectedResponseFormat && includeResponseFormat && !responseFormatStripRetried) {
+            includeResponseFormat = false;
+            responseFormatStripRetried = true;
+            strippedOptionalParameters.push("response_format");
+            lastErrorCategory = "unavailable";
+            continue;
+          }
+          if (!paramStripRetried && Object.keys(activeOptionalParams).length > 0) {
+            strippedOptionalParameters.push(...Object.keys(activeOptionalParams));
+            activeOptionalParams = {};
+            paramStripRetried = true;
+            lastErrorCategory = "unavailable";
             continue;
           }
         }
-        for (const line of pendingLines) {
-          failureMap.set(line.id, "unavailable");
+
+        if (response.status === 429 || response.status >= 500) {
+          lastErrorCategory = response.status === 429 ? "rate_limit" : "unavailable";
+          if (transientRetries < MAX_TRANSIENT_RETRIES && attempts < MAX_ATTEMPTS_PER_BATCH) {
+            const delayMs = parseRetryAfterMs(response, nowFn(), transientRetries);
+            if (nowFn() + delayMs <= jobDeadlineMs) {
+              transientRetries += 1;
+              await sleepFn(delayMs, signal);
+              continue;
+            }
+          }
+          for (const line of pendingLines) {
+            failureMap.set(line.id, "unavailable");
+          }
+          pendingLines = [];
+          break;
         }
-        break;
-      }
 
-      if (!response.ok) {
-        lastErrorCategory = "unavailable";
-        for (const line of pendingLines) {
-          failureMap.set(line.id, "unavailable");
+        if (!response.ok) {
+          lastErrorCategory = "unavailable";
+          for (const line of pendingLines) {
+            failureMap.set(line.id, "unavailable");
+          }
+          pendingLines = [];
+          break;
         }
-        break;
-      }
 
-      let rawBody: unknown;
-      try {
-        rawBody = await response.json();
-      } catch {
-        lastErrorCategory = "invalid_output";
-        for (const line of pendingLines) {
-          failureMap.set(line.id, "invalid");
+        let rawBody: unknown;
+        try {
+          rawBody = await response.json();
+        } catch {
+          lastErrorCategory = "invalid_output";
+          for (const line of pendingLines) {
+            failureMap.set(line.id, "invalid");
+          }
+          pendingLines = [];
+          break;
         }
-        break;
-      }
 
-      const parsed = parseProviderChatResponse(rawBody, pendingLines, {
-        mode: provider.mode,
-        singleRegionMode: context.singleRegionMode,
-      });
+        const parsed = parseProviderChatResponse(rawBody, pendingLines, {
+          mode: provider.mode,
+          singleRegionMode: context.singleRegionMode,
+        });
 
-      unknownIds.push(...parsed.unknownIds);
-      duplicateIds.push(...parsed.duplicateIds);
-      emptyLineIds.push(...parsed.emptyLineIds);
-      if (parsed.truncated) {
-        truncatedResponses += 1;
-      }
-      if (parsed.requiresGeometryReview) {
-        requiresGeometryReview = true;
-      }
-      if (
-        parsed.usage.promptTokens !== undefined ||
-        parsed.usage.completionTokens !== undefined ||
-        parsed.usage.totalTokens !== undefined
-      ) {
-        sawUsage = true;
-        promptTokensSum += parsed.usage.promptTokens ?? 0;
-        completionTokensSum += parsed.usage.completionTokens ?? 0;
-        totalTokensSum += parsed.usage.totalTokens ?? 0;
-      }
-
-      // Preserve verified valid lines; never overwrite an existing good line with an empty one
-      for (const line of parsed.verifiedLines) {
-        if (!verifiedAll.has(line.id)) {
-          verifiedAll.set(line.id, line);
+        unknownIds.push(...parsed.unknownIds);
+        duplicateIds.push(...parsed.duplicateIds);
+        emptyLineIds.push(...parsed.emptyLineIds);
+        if (parsed.truncated) {
+          truncatedResponses += 1;
         }
-      }
+        if (parsed.requiresGeometryReview) {
+          requiresGeometryReview = true;
+        }
+        if (
+          parsed.usage.promptTokens !== undefined ||
+          parsed.usage.completionTokens !== undefined ||
+          parsed.usage.totalTokens !== undefined
+        ) {
+          sawUsage = true;
+          promptTokensSum += parsed.usage.promptTokens ?? 0;
+          completionTokensSum += parsed.usage.completionTokens ?? 0;
+          totalTokensSum += parsed.usage.totalTokens ?? 0;
+        }
 
-      if (parsed.refused) {
-        lastErrorCategory = "refused";
-        for (const line of pendingLines) {
+        // Preserve verified valid lines; never overwrite an existing good line with an empty one
+        for (const line of parsed.verifiedLines) {
           if (!verifiedAll.has(line.id)) {
-            failureMap.set(line.id, "refused");
+            verifiedAll.set(line.id, line);
           }
         }
-        break;
-      }
 
-      const remaining = pendingLines.filter((line) => !verifiedAll.has(line.id));
-      if (remaining.length === 0) {
-        pendingLines = [];
-        break;
-      }
+        if (parsed.refused) {
+          lastErrorCategory = "refused";
+          for (const line of pendingLines) {
+            if (!verifiedAll.has(line.id)) {
+              failureMap.set(line.id, "refused");
+            }
+          }
+          pendingLines = [];
+          break;
+        }
 
-      if (!repairRetried && attempts < MAX_ATTEMPTS_PER_BATCH) {
-        repairRetried = true;
+        const remaining = pendingLines.filter((line) => !verifiedAll.has(line.id));
+        if (remaining.length === 0) {
+          pendingLines = [];
+          break;
+        }
+
         // If auto jsonMode returned empty/invalid output with response_format enabled,
-        // retry without response_format so providers that choke on json_object recover cleanly.
+        // strip response_format so providers that choke on json_object recover cleanly.
         if (
           provider.jsonMode === "auto" &&
           includeResponseFormat &&
@@ -711,22 +731,48 @@ export async function translatePageWithDiagnostics(
           responseFormatStripRetried = true;
           strippedOptionalParameters.push("response_format");
         }
-        pendingLines = remaining;
-        continue;
+
+        // When a large multi-line batch fails/truncates or drops >= 4 lines, bisect into two
+        // smaller sub-batches (staying strictly inside MAX_ATTEMPTS_PER_BATCH) instead of
+        // repeating the exact same oversized batch.
+        if (
+          !splitRetried &&
+          remaining.length >= 4 &&
+          attempts + 1 < MAX_ATTEMPTS_PER_BATCH &&
+          (parsed.truncated || parsed.invalidOutput || parsed.verifiedLines.length === 0)
+        ) {
+          splitRetried = true;
+          repairRetried = true;
+          const mid = Math.ceil(remaining.length / 2);
+          subBatchQueue.unshift(remaining.slice(0, mid), remaining.slice(mid));
+          pendingLines = [];
+          break;
+        }
+
+        if (!repairRetried && attempts < MAX_ATTEMPTS_PER_BATCH) {
+          repairRetried = true;
+          pendingLines = remaining;
+          continue;
+        }
+
+        const parsedEmptyIds = new Set(parsed.emptyLineIds);
+        lastErrorCategory =
+          parsed.invalidOutput || parsedEmptyIds.size > 0 ? "invalid_output" : lastErrorCategory;
+        for (const line of remaining) {
+          const failCode: TranslationFailure["code"] =
+            parsed.invalidOutput || parsedEmptyIds.has(line.id) ? "invalid" : "missing";
+          failureMap.set(line.id, failCode);
+        }
+        pendingLines = [];
       }
 
-      const parsedEmptyIds = new Set(parsed.emptyLineIds);
-      lastErrorCategory =
-        parsed.invalidOutput || parsedEmptyIds.size > 0 ? "invalid_output" : lastErrorCategory;
-      for (const line of remaining) {
-        const failCode: TranslationFailure["code"] =
-          parsed.invalidOutput || parsedEmptyIds.has(line.id) ? "invalid" : "missing";
-        failureMap.set(line.id, failCode);
+      // If loop terminated via MAX_ATTEMPTS_PER_BATCH with pendingLines still unresolved
+      if (pendingLines.length > 0) {
+        subBatchQueue.unshift(pendingLines);
       }
-      pendingLines = [];
     }
 
-    // If loop terminated via MAX_ATTEMPTS_PER_BATCH with pendingLines still unresolved
+    // Any queued sub-batches left when MAX_ATTEMPTS_PER_BATCH was exhausted
     const unavailableCategories: readonly (ProviderErrorCategory | undefined)[] = [
       "unavailable",
       "rate_limit",
@@ -734,12 +780,14 @@ export async function translatePageWithDiagnostics(
       "network",
       "auth",
     ];
-    for (const line of pendingLines) {
-      if (!verifiedAll.has(line.id) && !failureMap.has(line.id)) {
-        failureMap.set(
-          line.id,
-          unavailableCategories.includes(lastErrorCategory) ? "unavailable" : "missing",
-        );
+    for (const leftover of subBatchQueue) {
+      for (const line of leftover) {
+        if (!verifiedAll.has(line.id) && !failureMap.has(line.id)) {
+          failureMap.set(
+            line.id,
+            unavailableCategories.includes(lastErrorCategory) ? "unavailable" : "missing",
+          );
+        }
       }
     }
   }

@@ -6,6 +6,7 @@ import asyncio
 import functools
 import ipaddress
 import logging
+import re
 import secrets
 import threading
 import time
@@ -41,6 +42,13 @@ logger = logging.getLogger("manglify.worker")
 
 _ALLOWED_OCR_QUERY_KEYS = frozenset({"sourceLang", "readingDirection", "cleaning"})
 _FORBIDDEN_HEADER_PROXIES = ("x-forwarded-for", "forwarded", "x-real-ip")
+_EXTENSION_ORIGIN_RE = re.compile(
+    r"^(?:chrome-extension://[a-p]{32}|moz-extension://[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$"
+)
+
+
+def _is_valid_extension_origin(origin: str) -> bool:
+    return bool(_EXTENSION_ORIGIN_RE.match(origin))
 
 
 class OcrPipelineProtocol(Protocol):
@@ -146,11 +154,15 @@ class _SecurityAndOriginMiddleware:
         origin = headers.get("origin")
         matched_origin: str | None = None
         if origin is not None:
-            if origin not in self.allowed_origins:
+            allow_ext = is_loopback_host(self.cfg.host) or bool(
+                self.cfg.auth_token and self.cfg.auth_token.get_secret_value().strip()
+            )
+            if origin in self.allowed_origins or (allow_ext and _is_valid_extension_origin(origin)):
+                matched_origin = origin
+            else:
                 resp = _sanitize_error_response(403, "forbidden")
                 await resp(scope, receive, send)
                 return
-            matched_origin = origin
 
         if scope.get("method") == "OPTIONS":
             resp_headers = {

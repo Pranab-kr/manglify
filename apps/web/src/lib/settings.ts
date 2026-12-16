@@ -9,6 +9,7 @@ import {
   type NetworkMode,
   type OriginBoundCredentialStore,
   type ParsedTransferReview,
+  PROVIDER_PRESETS,
   type ProviderConfig,
   type ProviderRoute,
   parseAndReviewTransferPayload,
@@ -56,7 +57,7 @@ export interface BlockedConnectionDiagnosis {
 }
 
 export const DEFAULT_WEB_WORKER_URL = "http://127.0.0.1:8000";
-export const DEFAULT_OCR_PIPELINE_VERSION = "2.1.0";
+export const DEFAULT_OCR_PIPELINE_VERSION = "2.2.0";
 
 export function inferRouteFromBaseUrl(rawUrl: string): ProviderRoute {
   try {
@@ -195,17 +196,33 @@ export class WebSettingsManager {
   replaceState(nextState: WebSettingsState): void {
     const cloned = structuredClone(nextState);
     const sfxPref = cloned.sfxPreference ?? (cloned.showSfx ? "caption" : DEFAULT_SFX_PREFERENCE);
-    // Automatically upgrade legacy 2.0.0 OCR cache keys so improved bubble segmentation takes effect
+    // Automatically upgrade legacy OCR cache keys so improved bubble segmentation takes effect
     const pipelineVersion =
-      !cloned.worker.pipelineVersion || cloned.worker.pipelineVersion === "2.0.0"
+      !cloned.worker.pipelineVersion ||
+      cloned.worker.pipelineVersion === "2.0.0" ||
+      cloned.worker.pipelineVersion === "2.1.0"
         ? DEFAULT_OCR_PIPELINE_VERSION
         : cloned.worker.pipelineVersion;
+
+    // Migrate legacy 30s default timeout and strict jsonMode on custom third-party URLs
+    const migratedProviders: Record<string, ProviderConfig> = {};
+    for (const [id, cfg] of Object.entries(cloned.providers)) {
+      const presetDefault = PROVIDER_PRESETS.find((p) => p.id === id)?.baseUrl;
+      const isCustomUrl = Boolean(presetDefault && cfg.baseUrl !== presetDefault);
+      migratedProviders[id] = {
+        ...cfg,
+        timeoutMs: cfg.timeoutMs === 30_000 || cfg.timeoutMs === 60_000 ? 90_000 : cfg.timeoutMs,
+        jsonMode: isCustomUrl && cfg.jsonMode === "required" ? "auto" : cfg.jsonMode,
+      };
+    }
+
     this.state = {
       ...cloned,
       worker: {
         ...cloned.worker,
         pipelineVersion,
       },
+      providers: migratedProviders,
       sfxPreference: sfxPref,
       showSfx: sfxPref !== "preserve",
     };

@@ -440,6 +440,15 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
                 }
 
                 const bubbleStyle: React.CSSProperties = {
+                  position: "absolute",
+                  boxSizing: "border-box",
+                  display: "flex",
+                  flexDirection: "column",
+                  justifyContent: "center",
+                  overflow: "hidden",
+                  borderRadius: "6px",
+                  fontWeight: 700,
+                  userSelect: "text",
                   left: `${item.boxPx.x}px`,
                   top: `${item.boxPx.y}px`,
                   width: `${item.boxPx.width}px`,
@@ -475,11 +484,28 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
                     }}
                   />
                 ) : null;
+                const textCoverNode =
+                  item.mode === "bubble" && item.fillHex && !item.transientPatch ? (
+                    <div
+                      aria-hidden="true"
+                      style={{
+                        position: "absolute",
+                        left: `${item.textBoxPx.x}px`,
+                        top: `${item.textBoxPx.y}px`,
+                        width: `${item.textBoxPx.width}px`,
+                        height: `${item.textBoxPx.height}px`,
+                        background: item.fillHex,
+                        borderRadius: "6px",
+                        pointerEvents: "none",
+                      }}
+                    />
+                  ) : null;
 
                 if (props.inspectMode) {
                   return (
                     <React.Fragment key={item.id}>
                       {patchNode}
+                      {textCoverNode}
                       <button
                         type="button"
                         data-region-id={item.id}
@@ -499,6 +525,7 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
                 return (
                   <React.Fragment key={item.id}>
                     {patchNode}
+                    {textCoverNode}
                     <div
                       data-region-id={item.id}
                       data-mode={item.mode}
@@ -562,6 +589,11 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
             setDraggingSelection(null);
           }}
           style={{
+            position: "fixed",
+            zIndex: 15,
+            boxSizing: "border-box",
+            border: "2px dashed #38bdf8",
+            background: "rgba(56, 189, 248, 0.16)",
             left: `${selectionPixelRect.x}px`,
             top: `${selectionPixelRect.y}px`,
             width: `${selectionPixelRect.width}px`,
@@ -697,6 +729,9 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
           setDraggingFab(null);
         }}
         style={{
+          position: "fixed",
+          zIndex: 20,
+          touchAction: "none",
           left: `${clampedFab.x}px`,
           top: `${clampedFab.y}px`,
           width: `${FAB_SIZE_PX}px`,
@@ -724,12 +759,15 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
           aria-label="Manglify quick translation drawer"
           className="manglify-drawer"
           style={{
+            position: "fixed",
+            zIndex: 25,
             left: `${Math.min(Math.max(16, clampedFab.x), Math.max(16, viewportW - 356))}px`,
             top: `${Math.min(Math.max(16, clampedFab.y + FAB_SIZE_PX + 8), Math.max(16, viewportH - 420))}px`,
             width: "340px",
             maxHeight: "75vh",
             overflowY: "auto",
             background: "#0f172a",
+            color: "#f8fafc",
             border: "1px solid #334155",
             borderRadius: "10px",
             padding: "12px",
@@ -802,10 +840,12 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
               role="alert"
               style={{
                 background: "#450a0a",
+                color: "#fecaca",
                 border: "1px solid #ef4444",
                 borderRadius: "6px",
                 padding: "8px",
                 fontSize: "12px",
+                lineHeight: "1.4",
               }}
             >
               <div>{props.errorNotice.message}</div>
@@ -817,9 +857,9 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
                     type="button"
                     data-testid="grant-cdn-btn"
                     onClick={() => props.onRequestCdnPermission?.(cdnOrigin)}
-                    style={{ ...btnSmallStyle, marginTop: "6px" }}
+                    style={{ ...btnPrimaryStyle, marginTop: "8px", width: "100%" }}
                   >
-                    Allow CDN ({cdnOrigin})
+                    Allow Images from {cdnOrigin}
                   </button>
                 );
               })()}

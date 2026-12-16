@@ -9,6 +9,7 @@ import {
   type NetworkMode,
   type OriginBoundCredentialStore,
   type ParsedTransferReview,
+  PROVIDER_PRESETS,
   type ProviderConfig,
   type ProviderRoute,
   parseAndReviewTransferPayload,
@@ -57,8 +58,38 @@ const STORAGE_HISTORY_KEY = "manglify:reading_history:v1";
 const STORAGE_METRICS_KEY = "manglify:chapter_metrics:v1";
 
 const DEFAULT_OCR_WORKER_URL = "http://127.0.0.1:8000";
+const DEFAULT_OCR_PIPELINE_VERSION = "2.2.0";
 const DEFAULT_MAX_IMAGE_RESPONSE_BYTES = 16 * 1024 * 1024;
-const ALLOWED_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp"]);
+const ALLOWED_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/jpg", "image/webp"]);
+
+function sniffImageMime(bytes: Uint8Array): "image/png" | "image/jpeg" | "image/webp" | null {
+  if (
+    bytes.byteLength >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47
+  ) {
+    return "image/png";
+  }
+  if (bytes.byteLength >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return "image/jpeg";
+  }
+  if (
+    bytes.byteLength >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return "image/webp";
+  }
+  return null;
+}
 
 interface PersistedSettingsPayload {
   version: 1;
@@ -312,7 +343,7 @@ function createDefaultSettings(): PersistedSettingsPayload {
     worker: {
       baseUrl: DEFAULT_OCR_WORKER_URL,
       route: "loopback",
-      pipelineVersion: "2.0.0",
+      pipelineVersion: DEFAULT_OCR_PIPELINE_VERSION,
       options: {
         sourceLang: "auto",
         readingDirection: "rtl",
@@ -328,7 +359,8 @@ function createDefaultSettings(): PersistedSettingsPayload {
 async function readBoundedImageResponse(response: Response, maxBytes: number): Promise<Response> {
   const rawType = response.headers.get("content-type") ?? "";
   const mime = rawType.split(";")[0]?.trim().toLowerCase() ?? "";
-  if (!ALLOWED_IMAGE_MIMES.has(mime)) {
+  const needsMagicCheck = mime === "application/octet-stream" || mime === "";
+  if (!ALLOWED_IMAGE_MIMES.has(mime) && !needsMagicCheck) {
     throw new Error(`Unsupported CDN image MIME type "${mime || "unknown"}".`);
   }
 
@@ -340,48 +372,61 @@ async function readBoundedImageResponse(response: Response, maxBytes: number): P
     }
   }
 
+  let combined: Uint8Array;
   if (!response.body) {
-    const arr = new Uint8Array(await response.arrayBuffer());
-    if (arr.byteLength > maxBytes) {
+    combined = new Uint8Array(await response.arrayBuffer());
+    if (combined.byteLength > maxBytes) {
       throw new Error(
-        `CDN image payload (${arr.byteLength} bytes) exceeds ${maxBytes} byte limit.`,
+        `CDN image payload (${combined.byteLength} bytes) exceeds ${maxBytes} byte limit.`,
       );
     }
-    return new Response(arr, { status: response.status, headers: response.headers });
-  }
+  } else {
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
 
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) {
-        break;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) {
+          break;
+        }
+        if (!value) {
+          continue;
+        }
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => undefined);
+          throw new Error(`CDN image stream exceeded ${maxBytes} byte limit.`);
+        }
+        chunks.push(value);
       }
-      if (!value) {
-        continue;
-      }
-      total += value.byteLength;
-      if (total > maxBytes) {
-        await reader.cancel().catch(() => undefined);
-        throw new Error(`CDN image stream exceeded ${maxBytes} byte limit.`);
-      }
-      chunks.push(value);
+    } finally {
+      reader.releaseLock();
     }
-  } finally {
-    reader.releaseLock();
+
+    combined = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      combined.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
   }
 
-  const combined = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    combined.set(chunk, offset);
-    offset += chunk.byteLength;
+  const outHeaders = new Headers(response.headers);
+  if (needsMagicCheck) {
+    const sniffed = sniffImageMime(combined);
+    if (!sniffed) {
+      throw new Error(`Unsupported CDN image MIME type "${mime || "unknown"}".`);
+    }
+    outHeaders.set("content-type", sniffed);
+  } else if (mime === "image/jpg") {
+    outHeaders.set("content-type", "image/jpeg");
   }
 
-  return new Response(combined, { status: response.status, headers: response.headers });
+  const bodyCopy = new Uint8Array(combined.byteLength);
+  bodyCopy.set(combined);
+  return new Response(bodyCopy, { status: response.status, headers: outHeaders });
 }
 
 export class PermissionRegistry {
@@ -429,11 +474,30 @@ export class PermissionRegistry {
       | undefined;
     if (savedSettings && savedSettings.version === 1) {
       const defaults = createDefaultSettings();
+      const mergedWorker = { ...defaults.worker, ...savedSettings.worker };
+      if (
+        !mergedWorker.pipelineVersion ||
+        mergedWorker.pipelineVersion === "2.0.0" ||
+        mergedWorker.pipelineVersion === "2.1.0"
+      ) {
+        mergedWorker.pipelineVersion = DEFAULT_OCR_PIPELINE_VERSION;
+      }
+      const mergedProviders = { ...defaults.providers, ...savedSettings.providers };
+      const migratedProviders: Record<string, ProviderConfig> = {};
+      for (const [id, cfg] of Object.entries(mergedProviders)) {
+        const presetDefault = PROVIDER_PRESETS.find((p) => p.id === id)?.baseUrl;
+        const isCustomUrl = Boolean(presetDefault && cfg.baseUrl !== presetDefault);
+        migratedProviders[id] = {
+          ...cfg,
+          timeoutMs: cfg.timeoutMs === 30_000 || cfg.timeoutMs === 60_000 ? 90_000 : cfg.timeoutMs,
+          jsonMode: isCustomUrl && cfg.jsonMode === "required" ? "auto" : cfg.jsonMode,
+        };
+      }
       this.settings = {
         ...defaults,
         ...savedSettings,
-        worker: { ...defaults.worker, ...savedSettings.worker },
-        providers: { ...defaults.providers, ...savedSettings.providers },
+        worker: mergedWorker,
+        providers: migratedProviders,
       };
     }
 
@@ -639,6 +703,18 @@ export class PermissionRegistry {
 
   getWorkerOrigin(): string {
     return normalizeOrigin(this.settings.worker.baseUrl);
+  }
+
+  async syncWorkerPipelineVersion(pipelineVersion: string): Promise<void> {
+    const trimmed = pipelineVersion.trim();
+    if (!trimmed || trimmed === this.settings.worker.pipelineVersion) {
+      return;
+    }
+    this.settings.worker = {
+      ...this.settings.worker,
+      pipelineVersion: trimmed,
+    };
+    await this.saveSettings();
   }
 
   getProviderConfig(providerId: string): ProviderConfig | undefined {
