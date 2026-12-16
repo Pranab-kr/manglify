@@ -25,6 +25,7 @@ import {
   sendExtensionMessage,
 } from "../../src/browser-adapter.js";
 import type { SanitizedExtensionSettingsSnapshot, TranslationEngine } from "../../src/protocol.js";
+import { ThemeButton } from "../../src/ThemeButton.js";
 import {
   type ChromeSampleResult,
   type ChromeSupportedSourceLang,
@@ -232,7 +233,7 @@ export const OptionsApp: React.FC = () => {
 
   if (!snapshot) {
     return (
-      <div className="p-6 text-sm text-slate-300">
+      <div className="p-6 text-sm text-secondary">
         {statusMsg ? `Settings error: ${statusMsg}` : "Loading settings…"}
       </div>
     );
@@ -593,30 +594,36 @@ export const OptionsApp: React.FC = () => {
   }
 
   return (
-    <div className="mx-auto max-w-4xl p-6 flex flex-col gap-5 text-sm text-slate-100">
-      <header className="flex items-center justify-between border-b border-slate-800 pb-4">
-        <div>
-          <h1 className="text-xl font-bold text-white">Manglify Extension Settings</h1>
-          <p className="text-xs text-slate-400">
-            Connect your AI translator and local OCR scanner. Your API keys stay on this device.
+    <div className="preferences mx-auto max-w-4xl p-4 md:p-6 flex flex-col gap-5 text-sm text-ink">
+      <header className="flex items-center justify-between border-b border-line pb-4">
+        <span className="brand-icon" />
+        <div className="flex-1">
+          <h1>Manglify settings</h1>
+          <p className="text-xs text-muted">
+            Choose a translator and connect your local text scanner.
           </p>
         </div>
-        <span className="rounded-full border border-slate-700 bg-slate-900 px-3 py-1 text-xs">
-          Mode: <strong>{snapshot.network}</strong>
+        <span className="rounded-full border border-edge bg-sheet px-3 py-1 text-xs">
+          {snapshot.network === "local-only"
+            ? "Local only"
+            : snapshot.network === "online"
+              ? "Online"
+              : "Paired"}
         </span>
+        <ThemeButton />
       </header>
 
       {/* Prominent One-Click CDN Approval Banner (when opened from a manhwa site) */}
       {requestedCdnBanner && (
         <section
           data-testid="options-cdn-banner"
-          className="rounded-xl border-2 border-sky-500 bg-sky-950/60 p-4 flex flex-wrap items-center justify-between gap-3"
+          className="rounded-xl border-2 border-copper bg-wash p-4 flex flex-wrap items-center justify-between gap-3"
         >
-          <div className="text-xs text-sky-100">
-            <div className="text-sm font-bold text-white">Allow Manga Image Server</div>
+          <div className="text-xs text-copper">
+            <div className="text-sm font-bold text-ink">Allow Manga Image Server</div>
             <p className="mt-1">
               Allow Manglify to download comic images from{" "}
-              <code className="font-mono text-sky-300">{requestedCdnBanner}</code> so it can detect
+              <code className="font-mono text-copper">{requestedCdnBanner}</code> so it can detect
               and translate speech bubbles.
             </p>
           </div>
@@ -626,7 +633,7 @@ export const OptionsApp: React.FC = () => {
             onClick={() => {
               void grantCdnOriginDirect(requestedCdnBanner);
             }}
-            className="rounded-lg bg-sky-600 px-4 py-2 text-xs font-bold text-white hover:bg-sky-500"
+            className="rounded-lg bg-action px-4 py-2 text-xs font-bold text-white hover:bg-pressed"
           >
             Allow {requestedCdnBanner}
           </button>
@@ -639,10 +646,10 @@ export const OptionsApp: React.FC = () => {
           data-testid="options-status"
           className={`rounded-xl border px-4 py-2.5 text-xs font-medium ${
             statusKind === "ok"
-              ? "border-emerald-700/80 bg-emerald-950/50 text-emerald-200"
+              ? "border-copper/35 bg-wash text-copper"
               : statusKind === "error"
-                ? "border-rose-700/80 bg-rose-950/50 text-rose-200"
-                : "border-sky-700/70 bg-sky-950/40 text-sky-200"
+                ? "border-danger/35 bg-alert text-danger"
+                : "border-copper/35 bg-wash text-copper"
           }`}
         >
           {statusMsg}
@@ -650,25 +657,22 @@ export const OptionsApp: React.FC = () => {
       )}
 
       {/* 1. Translation Engine (Chrome Built-in or AI Provider) */}
-      <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5 flex flex-col gap-4 text-xs">
+      <section className="rounded-2xl border border-line bg-sheet p-5 flex flex-col gap-4 text-xs">
         <div className="flex items-center justify-between gap-2">
           <div>
-            <h2 className="text-sm font-bold text-white">1. Translator</h2>
-            <p className="mt-0.5 text-slate-400">
-              Choose Chrome&apos;s free on-device translator (no API key) or an AI provider for
-              richer dialogue context.
+            <h2 className="text-sm font-bold text-ink">1. Translator</h2>
+            <p className="mt-0.5 text-muted">
+              Choose the on-device translator or an AI provider that can use chapter context.
             </p>
           </div>
           {snapshot.translationEngine === "chrome-builtin" ? (
-            <span className="rounded-full bg-emerald-950 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-300">
-              Chrome On-Device (No Key)
+            <span className="rounded-full bg-wash px-2.5 py-0.5 text-[11px] font-semibold text-copper">
+              On device
             </span>
           ) : (
             <span
               className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                activeProviderCfg?.hasCredential
-                  ? "bg-emerald-950 text-emerald-300"
-                  : "bg-slate-800 text-slate-400"
+                activeProviderCfg?.hasCredential ? "bg-wash text-copper" : "bg-surface text-muted"
               }`}
             >
               API Key: {activeProviderCfg?.hasCredential ? "Saved" : "Not set"}
@@ -686,17 +690,17 @@ export const OptionsApp: React.FC = () => {
             }}
             className={`rounded-xl border p-3 text-left transition ${
               snapshot.translationEngine === "chrome-builtin"
-                ? "border-emerald-500 bg-emerald-950/40"
-                : "border-slate-700 bg-slate-950/60 hover:border-slate-500"
+                ? "border-copper bg-wash"
+                : "border-edge bg-paper hover:border-edge"
             }`}
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="font-bold text-white">Chrome Built-in Translator</span>
-              <span className="rounded bg-emerald-900/70 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-200">
+              <span className="font-bold text-ink">Chrome translator</span>
+              <span className="rounded bg-wash px-1.5 py-0.5 text-[10px] font-semibold text-copper">
                 Free · No API Key
               </span>
             </div>
-            <p className="mt-1 text-[11px] text-slate-400">
+            <p className="mt-1 text-[11px] text-muted">
               Runs locally on Chrome 138+ desktop after a one-time language download. Never sends
               dialogue to remote AI servers.
             </p>
@@ -711,353 +715,349 @@ export const OptionsApp: React.FC = () => {
             }}
             className={`rounded-xl border p-3 text-left transition ${
               snapshot.translationEngine !== "chrome-builtin"
-                ? "border-sky-500 bg-sky-950/40"
-                : "border-slate-700 bg-slate-950/60 hover:border-slate-500"
+                ? "border-copper bg-wash"
+                : "border-edge bg-paper hover:border-edge"
             }`}
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="font-bold text-white">AI Provider (LLM)</span>
-              <span className="rounded bg-sky-900/70 px-1.5 py-0.5 text-[10px] font-semibold text-sky-200">
-                Best Dialogue Quality
+              <span className="font-bold text-ink">AI provider</span>
+              <span className="rounded bg-wash px-1.5 py-0.5 text-[10px] font-semibold text-copper">
+                Chapter context
               </span>
             </div>
-            <p className="mt-1 text-[11px] text-slate-400">
+            <p className="mt-1 text-[11px] text-muted">
               Uses OpenAI, DeepSeek, Gemini, OpenRouter, Ollama, or any OpenAI-compatible API with
               batched chapter requests.
             </p>
           </button>
         </div>
 
-        {/* Chrome On-Device Translator Test & Download Panel */}
-        <div
-          data-testid="options-chrome-panel"
-          className="rounded-xl border border-slate-800 bg-slate-950/70 p-3.5 flex flex-col gap-2.5"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="font-semibold text-slate-200">
-              Chrome On-Device Language Pack &amp; Sample Test
-            </div>
-            {chromeAvailability && (
-              <span
-                data-testid="options-chrome-availability"
-                className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                  chromeAvailability.status === "available"
-                    ? "bg-emerald-950 text-emerald-300"
-                    : chromeAvailability.status === "downloadable" ||
-                        chromeAvailability.status === "downloading"
-                      ? "bg-sky-950 text-sky-300"
-                      : "bg-amber-950 text-amber-300"
-                }`}
-              >
-                {chromeAvailability.status === "available"
-                  ? "Installed & Ready"
-                  : chromeAvailability.status === "downloadable"
-                    ? "Ready to Download"
-                    : chromeAvailability.status === "downloading"
-                      ? "Downloading…"
-                      : "Unsupported in this browser"}
-              </span>
-            )}
-          </div>
-          {chromeAvailability && (
-            <p className="text-[11px] text-slate-400">{chromeAvailability.message}</p>
-          )}
-          <div className="flex flex-wrap items-center gap-2">
-            <select
-              data-testid="options-chrome-lang"
-              aria-label="Chrome Translator test language"
-              value={chromeLang}
-              onChange={(e) => setChromeLang(e.target.value as ChromeSupportedSourceLang)}
-              className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-slate-100"
-            >
-              <option value="ja">Japanese → English</option>
-              <option value="ko">Korean → English</option>
-              <option value="zh">Chinese → English</option>
-            </select>
-            <button
-              type="button"
-              data-testid="options-chrome-sample-btn"
-              disabled={chromeSampleBusy}
-              onClick={() => {
-                void handleRunChromeSample();
-              }}
-              className="rounded-lg bg-emerald-600 px-3.5 py-1.5 font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
-            >
-              {chromeSampleBusy
-                ? chromeDownloadPct !== null
-                  ? `Downloading (${chromeDownloadPct}%)…`
-                  : "Testing…"
-                : chromeAvailability?.status === "downloadable"
-                  ? "Download Pack & Test Sample"
-                  : "Test Sample Translation"}
-            </button>
-          </div>
-          {chromeSampleResult && (
-            <div
-              data-testid="options-chrome-sample-result"
-              className={`rounded-lg border p-2.5 text-[11px] ${
-                chromeSampleResult.ok
-                  ? "border-emerald-800 bg-emerald-950/40 text-emerald-200"
-                  : "border-rose-800 bg-rose-950/40 text-rose-200"
-              }`}
-            >
-              {chromeSampleResult.ok ? (
-                <div className="flex flex-col gap-1">
-                  <div>
-                    <span className="text-slate-400">Source:</span>{" "}
-                    {chromeSampleResult.sampleSource}
-                  </div>
-                  <div>
-                    <span className="text-slate-400">English:</span>{" "}
-                    <strong>{chromeSampleResult.sampleTranslated}</strong>
-                  </div>
-                </div>
-              ) : (
-                chromeSampleResult.message
+        {snapshot.translationEngine === "chrome-builtin" ? (
+          <div
+            data-testid="options-chrome-panel"
+            className="rounded-xl border border-line bg-paper p-3.5 flex flex-col gap-2.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-semibold text-ink">Test a language pack</div>
+              {chromeAvailability && (
+                <span
+                  data-testid="options-chrome-availability"
+                  className="rounded-full px-2 py-0.5 text-xs font-semibold bg-wash text-copper"
+                >
+                  {chromeAvailability.status === "available"
+                    ? "Installed & Ready"
+                    : chromeAvailability.status === "downloadable"
+                      ? "Ready to Download"
+                      : chromeAvailability.status === "downloading"
+                        ? "Downloading…"
+                        : "Unsupported in this browser"}
+                </span>
               )}
             </div>
-          )}
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          <label className="flex flex-col gap-1 text-slate-300">
-            <span className="font-medium">Provider</span>
-            <select
-              data-testid="options-provider-preset"
-              value={selectedPresetId}
-              onChange={(e) => {
-                const nextId = e.target.value;
-                setSelectedPresetId(nextId);
-                const existing = snapshot.providers[nextId];
-                const preset = PROVIDER_PRESETS.find((p) => p.id === nextId);
-                if (existing) {
-                  setProviderUrlDraft(existing.baseUrl);
-                  setProviderModelDraft(existing.model);
-                  setProviderModeDraft(existing.mode);
-                } else if (preset) {
-                  setProviderUrlDraft(preset.baseUrl);
-                  setProviderModelDraft(preset.defaultModel);
-                  setProviderModeDraft(preset.mode);
-                }
-              }}
-              className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
-            >
-              {PROVIDER_PRESETS.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <label className="flex flex-col gap-1 text-slate-300">
-            <span className="font-medium">API URL</span>
-            <input
-              data-testid="options-provider-url"
-              type="url"
-              placeholder="https://api.openai.com/v1"
-              value={providerUrlDraft}
-              onChange={(e) => {
-                setProviderUrlDraft(e.target.value);
-              }}
-              className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-slate-100"
-            />
-          </label>
-
-          <label className="flex flex-col gap-1 text-slate-300">
-            <span className="font-medium">Model</span>
-            <div className="flex gap-2">
-              <input
-                data-testid="options-provider-model"
-                type="text"
-                placeholder="gpt-4.1-mini"
-                value={providerModelDraft}
-                onChange={(e) => setProviderModelDraft(e.target.value)}
-                className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-slate-100"
-              />
+            {chromeAvailability && (
+              <p className="text-[11px] text-muted">{chromeAvailability.message}</p>
+            )}
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                data-testid="options-chrome-lang"
+                aria-label="Chrome Translator test language"
+                value={chromeLang}
+                onChange={(e) => setChromeLang(e.target.value as ChromeSupportedSourceLang)}
+                className="rounded-lg border border-edge bg-sheet px-2.5 py-1.5 text-ink"
+              >
+                <option value="ja">Japanese → English</option>
+                <option value="ko">Korean → English</option>
+                <option value="zh">Chinese → English</option>
+              </select>
               <button
                 type="button"
-                data-testid="options-fetch-models"
+                data-testid="options-chrome-sample-btn"
+                disabled={chromeSampleBusy}
+                onClick={() => {
+                  void handleRunChromeSample();
+                }}
+                className="rounded-lg bg-action px-3.5 py-1.5 font-semibold text-white hover:bg-pressed disabled:opacity-50"
+              >
+                {chromeSampleBusy
+                  ? chromeDownloadPct !== null
+                    ? `Downloading (${chromeDownloadPct}%)…`
+                    : "Testing…"
+                  : chromeAvailability?.status === "downloadable"
+                    ? "Download Pack & Test Sample"
+                    : "Test Sample Translation"}
+              </button>
+            </div>
+            {chromeSampleResult && (
+              <div
+                data-testid="options-chrome-sample-result"
+                className={`rounded-lg border p-2.5 text-[11px] ${
+                  chromeSampleResult.ok
+                    ? "border-copper/35 bg-wash text-copper"
+                    : "border-danger/35 bg-alert text-danger"
+                }`}
+              >
+                {chromeSampleResult.ok ? (
+                  <div className="flex flex-col gap-1">
+                    <div>
+                      <span className="text-muted">Source:</span> {chromeSampleResult.sampleSource}
+                    </div>
+                    <div>
+                      <span className="text-muted">English:</span>{" "}
+                      <strong>{chromeSampleResult.sampleTranslated}</strong>
+                    </div>
+                  </div>
+                ) : (
+                  chromeSampleResult.message
+                )}
+              </div>
+            )}
+          </div>
+        ) : (
+          <>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <label className="flex flex-col gap-1 text-secondary">
+                <span className="font-medium">Provider</span>
+                <select
+                  data-testid="options-provider-preset"
+                  value={selectedPresetId}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setSelectedPresetId(nextId);
+                    const existing = snapshot.providers[nextId];
+                    const preset = PROVIDER_PRESETS.find((p) => p.id === nextId);
+                    if (existing) {
+                      setProviderUrlDraft(existing.baseUrl);
+                      setProviderModelDraft(existing.model);
+                      setProviderModeDraft(existing.mode);
+                    } else if (preset) {
+                      setProviderUrlDraft(preset.baseUrl);
+                      setProviderModelDraft(preset.defaultModel);
+                      setProviderModeDraft(preset.mode);
+                    }
+                  }}
+                  className="rounded-lg border border-edge bg-paper px-3 py-2 text-ink"
+                >
+                  {PROVIDER_PRESETS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="flex flex-col gap-1 text-secondary">
+                <span className="font-medium">API URL</span>
+                <input
+                  data-testid="options-provider-url"
+                  type="url"
+                  placeholder="https://api.openai.com/v1"
+                  value={providerUrlDraft}
+                  onChange={(e) => {
+                    setProviderUrlDraft(e.target.value);
+                  }}
+                  className="rounded-lg border border-edge bg-paper px-3 py-2 font-mono text-ink"
+                />
+              </label>
+
+              <label className="flex flex-col gap-1 text-secondary">
+                <span className="font-medium">Model</span>
+                <div className="flex gap-2">
+                  <input
+                    data-testid="options-provider-model"
+                    type="text"
+                    placeholder="gpt-4.1-mini"
+                    value={providerModelDraft}
+                    onChange={(e) => setProviderModelDraft(e.target.value)}
+                    className="min-w-0 flex-1 rounded-lg border border-edge bg-paper px-3 py-2 font-mono text-ink"
+                  />
+                  <button
+                    type="button"
+                    data-testid="options-fetch-models"
+                    disabled={busyProvider}
+                    onClick={() => {
+                      void handleFetchModels();
+                    }}
+                    className="shrink-0 rounded-lg border border-edge bg-surface px-3 py-2 font-semibold hover:bg-raised disabled:opacity-50"
+                  >
+                    Load Models
+                  </button>
+                </div>
+              </label>
+
+              <label className="flex flex-col gap-1 text-secondary">
+                <span className="font-medium">
+                  API Key{" "}
+                  <span className="font-normal text-muted">
+                    {inferRouteFromUrl(providerUrlDraft) === "loopback"
+                      ? "(optional for local AI)"
+                      : ""}
+                  </span>
+                </span>
+                <div className="flex gap-2">
+                  <input
+                    data-testid="options-provider-key"
+                    type="password"
+                    autoComplete="off"
+                    placeholder={
+                      activeProviderCfg?.hasCredential
+                        ? "Key saved — paste a new key to replace"
+                        : "Paste your API key"
+                    }
+                    value={providerKeyDraft}
+                    onChange={(e) => setProviderKeyDraft(e.target.value)}
+                    className="min-w-0 flex-1 rounded-lg border border-edge bg-paper px-3 py-2 text-ink"
+                  />
+                  <button
+                    type="button"
+                    data-testid="options-save-key"
+                    onClick={() => {
+                      void saveProviderKey();
+                    }}
+                    className="shrink-0 rounded-lg border border-edge bg-surface px-3 py-2 font-semibold hover:bg-raised"
+                  >
+                    Save Key
+                  </button>
+                </div>
+              </label>
+            </div>
+
+            {discoveredModels.length > 0 && (
+              <div className="flex items-center gap-2">
+                <span className="text-muted">Pick a model:</span>
+                <select
+                  aria-label="Select discovered model"
+                  value={providerModelDraft}
+                  onChange={(e) => {
+                    if (e.target.value) setProviderModelDraft(e.target.value);
+                  }}
+                  className="rounded-lg border border-edge bg-paper px-2.5 py-1.5 text-ink"
+                >
+                  <option value="">Choose model…</option>
+                  {discoveredModels.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div className="flex flex-col gap-2 text-secondary">
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  data-testid="options-remember-key"
+                  checked={rememberRiskAck}
+                  onChange={(e) => {
+                    void toggleRememberCredentials(e.target.checked);
+                  }}
+                />
+                <span>Remember API key in this browser (stays on your device)</span>
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  data-testid="options-provider-consent"
+                  checked={providerConsentActive}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    refreshSeqRef.current += 1;
+                    setSnapshot((prev) => {
+                      if (!prev) return prev;
+                      const cfg = prev.providers[selectedPresetId];
+                      const nextProviders = { ...prev.consents.providers };
+                      if (cfg) {
+                        nextProviders[selectedPresetId] = {
+                          providerId: selectedPresetId,
+                          origin: cfg.origin,
+                          route: cfg.route,
+                          allowVision: Boolean(activeProviderConsent?.allowVision),
+                          revoked: !checked,
+                          grantedAt: Date.now(),
+                        };
+                      }
+                      return {
+                        ...prev,
+                        consents: { ...prev.consents, providers: nextProviders },
+                      };
+                    });
+                    void (async () => {
+                      await sendExtensionMessage({
+                        type: "ui:setProviderConsent",
+                        providerId: selectedPresetId,
+                        allowVision: Boolean(activeProviderConsent?.allowVision),
+                        revoked: !checked,
+                      });
+                      await loadState();
+                    })();
+                  }}
+                />
+                <span>
+                  Allow sending extracted dialogue text to{" "}
+                  <code className="text-copper">
+                    {"origin" in normalizedUrlPreview
+                      ? normalizedUrlPreview.origin
+                      : providerUrlDraft}
+                  </code>
+                </span>
+              </label>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                data-testid="options-send-test"
                 disabled={busyProvider}
                 onClick={() => {
-                  void handleFetchModels();
+                  void handleSaveAndTestProvider(false);
                 }}
-                className="shrink-0 rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 font-semibold hover:bg-slate-700 disabled:opacity-50"
+                className="rounded-lg bg-action px-4 py-2 font-semibold text-white hover:bg-pressed disabled:opacity-50"
               >
-                Load Models
+                {busyProvider ? "Testing…" : "Save & Test Connection"}
               </button>
-            </div>
-          </label>
-
-          <label className="flex flex-col gap-1 text-slate-300">
-            <span className="font-medium">
-              API Key{" "}
-              <span className="font-normal text-slate-500">
-                {inferRouteFromUrl(providerUrlDraft) === "loopback"
-                  ? "(optional for local AI)"
-                  : ""}
-              </span>
-            </span>
-            <div className="flex gap-2">
-              <input
-                data-testid="options-provider-key"
-                type="password"
-                autoComplete="off"
-                placeholder={
-                  activeProviderCfg?.hasCredential
-                    ? "Key saved — paste a new key to replace"
-                    : "Paste your API key"
-                }
-                value={providerKeyDraft}
-                onChange={(e) => setProviderKeyDraft(e.target.value)}
-                className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
-              />
               <button
                 type="button"
-                data-testid="options-save-key"
+                data-testid="options-save-provider"
+                disabled={busyProvider}
                 onClick={() => {
-                  void saveProviderKey();
+                  void commitProviderSettings({
+                    grantConsent: true,
+                    requestHostIfRemote: true,
+                  }).then((ok) => {
+                    if (ok) showNotice("AI translator settings saved.", "ok");
+                  });
                 }}
-                className="shrink-0 rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 font-semibold hover:bg-slate-700"
+                className="rounded-lg border border-edge bg-surface px-4 py-2 font-semibold hover:bg-raised disabled:opacity-50"
               >
-                Save Key
+                Save
               </button>
             </div>
-          </label>
-        </div>
 
-        {discoveredModels.length > 0 && (
-          <div className="flex items-center gap-2">
-            <span className="text-slate-400">Pick a model:</span>
-            <select
-              aria-label="Select discovered model"
-              value={providerModelDraft}
-              onChange={(e) => {
-                if (e.target.value) setProviderModelDraft(e.target.value);
-              }}
-              className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100"
-            >
-              <option value="">Choose model…</option>
-              {discoveredModels.map((m) => (
-                <option key={m} value={m}>
-                  {m}
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
-
-        <div className="flex flex-col gap-2 text-slate-300">
-          <label className="flex items-center gap-2 cursor-pointer">
-            <input
-              type="checkbox"
-              data-testid="options-remember-key"
-              checked={rememberRiskAck}
-              onChange={(e) => {
-                void toggleRememberCredentials(e.target.checked);
-              }}
-            />
-            <span>Remember API key in this browser (stays on your device)</span>
-          </label>
-          <label className="flex items-center gap-2 cursor-pointer">
-            <input
-              type="checkbox"
-              data-testid="options-provider-consent"
-              checked={providerConsentActive}
-              onChange={(e) => {
-                const checked = e.target.checked;
-                refreshSeqRef.current += 1;
-                setSnapshot((prev) => {
-                  if (!prev) return prev;
-                  const cfg = prev.providers[selectedPresetId];
-                  const nextProviders = { ...prev.consents.providers };
-                  if (cfg) {
-                    nextProviders[selectedPresetId] = {
-                      providerId: selectedPresetId,
-                      origin: cfg.origin,
-                      route: cfg.route,
-                      allowVision: Boolean(activeProviderConsent?.allowVision),
-                      revoked: !checked,
-                      grantedAt: Date.now(),
-                    };
-                  }
-                  return {
-                    ...prev,
-                    consents: { ...prev.consents, providers: nextProviders },
-                  };
-                });
-                void (async () => {
-                  await sendExtensionMessage({
-                    type: "ui:setProviderConsent",
-                    providerId: selectedPresetId,
-                    allowVision: Boolean(activeProviderConsent?.allowVision),
-                    revoked: !checked,
-                  });
-                  await loadState();
-                })();
-              }}
-            />
-            <span>
-              Allow sending extracted dialogue text to{" "}
-              <code className="text-sky-300">
-                {"origin" in normalizedUrlPreview ? normalizedUrlPreview.origin : providerUrlDraft}
-              </code>
-            </span>
-          </label>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            data-testid="options-send-test"
-            disabled={busyProvider}
-            onClick={() => {
-              void handleSaveAndTestProvider(false);
-            }}
-            className="rounded-lg bg-sky-600 px-4 py-2 font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
-          >
-            {busyProvider ? "Testing…" : "Save & Test Connection"}
-          </button>
-          <button
-            type="button"
-            data-testid="options-save-provider"
-            disabled={busyProvider}
-            onClick={() => {
-              void commitProviderSettings({ grantConsent: true, requestHostIfRemote: true }).then(
-                (ok) => {
-                  if (ok) showNotice("AI translator settings saved.", "ok");
-                },
-              );
-            }}
-            className="rounded-lg border border-slate-700 bg-slate-800 px-4 py-2 font-semibold hover:bg-slate-700 disabled:opacity-50"
-          >
-            Save
-          </button>
-        </div>
-
-        {testResult && (
-          <div
-            data-testid="options-test-preview"
-            className="rounded-lg border border-slate-700 bg-slate-950 p-3 text-[11px]"
-          >
-            <div>
-              Destination: <strong>{testResult.endpointUrl}</strong> · Model:{" "}
-              <strong>{testResult.model}</strong> · Text cap:{" "}
-              <strong>{testResult.capabilities.text}</strong>
-            </div>
-            <pre className="mt-1 overflow-x-auto text-slate-300">
-              {JSON.stringify(testResult.preview.payload, null, 2)}
-            </pre>
-          </div>
+            {testResult && (
+              <div
+                data-testid="options-test-preview"
+                className="rounded-lg border border-edge bg-paper p-3 text-[11px]"
+              >
+                <div>
+                  Destination: <strong>{testResult.endpointUrl}</strong> · Model:{" "}
+                  <strong>{testResult.model}</strong> · Text cap:{" "}
+                  <strong>{testResult.capabilities.text}</strong>
+                </div>
+                <pre className="mt-1 overflow-x-auto text-secondary">
+                  {JSON.stringify(testResult.preview.payload, null, 2)}
+                </pre>
+              </div>
+            )}
+          </>
         )}
       </section>
 
       {/* 2. Local Text Scanner (OCR) */}
-      <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5 flex flex-col gap-3 text-xs">
+      <section className="rounded-2xl border border-line bg-sheet p-5 flex flex-col gap-3 text-xs">
         <div className="flex items-center justify-between gap-2">
           <div>
-            <h2 className="text-sm font-bold text-white">2. Local Text Scanner (OCR)</h2>
-            <p className="mt-0.5 text-slate-400">
+            <h2 className="text-sm font-bold text-ink">2. Local Text Scanner (OCR)</h2>
+            <p className="mt-0.5 text-muted">
               Automatically finds speech bubbles and reads Japanese, Korean, and Chinese text on
               your PC.
             </p>
@@ -1065,7 +1065,7 @@ export const OptionsApp: React.FC = () => {
           {workerHealthOk !== null && (
             <span
               className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                workerHealthOk ? "bg-emerald-950 text-emerald-300" : "bg-rose-950 text-rose-300"
+                workerHealthOk ? "bg-wash text-copper" : "bg-alert text-danger"
               }`}
             >
               {workerHealthOk ? "Connected" : "Offline"}
@@ -1074,7 +1074,7 @@ export const OptionsApp: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-end gap-2">
-          <label className="flex min-w-[240px] flex-1 flex-col gap-1 text-slate-300">
+          <label className="flex min-w-[240px] flex-1 flex-col gap-1 text-secondary">
             <span className="font-medium">OCR Service URL</span>
             <input
               data-testid="options-worker-url"
@@ -1083,7 +1083,7 @@ export const OptionsApp: React.FC = () => {
               onChange={(e) => {
                 setWorkerUrl(e.target.value);
               }}
-              className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-slate-100"
+              className="rounded-lg border border-edge bg-paper px-3 py-2 font-mono text-ink"
             />
           </label>
           <button
@@ -1093,7 +1093,7 @@ export const OptionsApp: React.FC = () => {
             onClick={() => {
               void testWorkerHealth();
             }}
-            className="rounded-lg bg-emerald-600 px-4 py-2 font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+            className="rounded-lg bg-action px-4 py-2 font-semibold text-white hover:bg-pressed disabled:opacity-50"
           >
             {busyWorker ? "Checking…" : "Save & Check"}
           </button>
@@ -1106,13 +1106,13 @@ export const OptionsApp: React.FC = () => {
                 if (ok) showNotice("OCR settings saved.", "ok");
               });
             }}
-            className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 font-semibold hover:bg-slate-700 disabled:opacity-50"
+            className="rounded-lg border border-edge bg-surface px-3 py-2 font-semibold hover:bg-raised disabled:opacity-50"
           >
             Save
           </button>
         </div>
 
-        <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
+        <label className="flex items-center gap-2 text-secondary cursor-pointer">
           <input
             type="checkbox"
             data-testid="options-worker-consent"
@@ -1148,7 +1148,7 @@ export const OptionsApp: React.FC = () => {
         {workerHealthOut && (
           <pre
             data-testid="options-worker-health-out"
-            className="rounded-lg bg-slate-950 p-2.5 text-[11px] text-emerald-300 overflow-x-auto"
+            className="rounded-lg bg-paper p-2.5 text-[11px] text-copper overflow-x-auto"
           >
             {workerHealthOut}
           </pre>
@@ -1156,10 +1156,10 @@ export const OptionsApp: React.FC = () => {
       </section>
 
       {/* 3. Site & Image Server Permissions (always easy to find) */}
-      <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5 flex flex-col gap-3 text-xs">
-        <h2 className="text-sm font-bold text-white">3. Site &amp; Image Server Permissions</h2>
-        <p className="text-slate-400">
-          Allow or revoke manga sites and image CDNs (for sites that host images on another domain).
+      <section className="rounded-2xl border border-line bg-sheet p-5 flex flex-col gap-3 text-xs">
+        <h2 className="text-sm font-bold text-ink">3. Site permissions</h2>
+        <p className="text-muted">
+          Control which reading sites and image servers Manglify can access.
         </p>
         <div className="flex flex-wrap gap-2">
           <input
@@ -1168,7 +1168,7 @@ export const OptionsApp: React.FC = () => {
             placeholder="https://img01.manhwa-site.example"
             value={cdnOriginDraft}
             onChange={(e) => setCdnOriginDraft(e.target.value)}
-            className="flex-1 min-w-[220px] rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-slate-100"
+            className="flex-1 min-w-[220px] rounded-lg border border-edge bg-paper px-3 py-2 font-mono text-ink"
           />
           <button
             type="button"
@@ -1176,7 +1176,7 @@ export const OptionsApp: React.FC = () => {
             onClick={() => {
               void grantCdnOriginDirect(cdnOriginDraft);
             }}
-            className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 font-semibold hover:bg-slate-700"
+            className="rounded-lg border border-edge bg-surface px-3 py-2 font-semibold hover:bg-raised"
           >
             Allow Image Server
           </button>
@@ -1186,7 +1186,7 @@ export const OptionsApp: React.FC = () => {
           {Object.values(snapshot.sitePreferences).map((pref) => (
             <div
               key={pref.origin}
-              className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950 px-3 py-2"
+              className="flex items-center justify-between rounded-lg border border-line bg-paper px-3 py-2"
             >
               <div>
                 <strong>{pref.origin}</strong> · Auto-activate:{" "}
@@ -1203,7 +1203,7 @@ export const OptionsApp: React.FC = () => {
                     removeBrowserPermission: true,
                   }).then(() => loadState());
                 }}
-                className="rounded border border-rose-800 bg-rose-950 px-2 py-1 text-[11px] text-rose-200"
+                className="rounded border border-danger/35 bg-alert px-2 py-1 text-[11px] text-danger"
               >
                 Revoke Site
               </button>
@@ -1212,7 +1212,7 @@ export const OptionsApp: React.FC = () => {
           {Object.values(snapshot.consents.cdn).map((cdn) => (
             <div
               key={cdn.origin}
-              className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950 px-3 py-2"
+              className="flex items-center justify-between rounded-lg border border-line bg-paper px-3 py-2"
             >
               <div>
                 Image server <strong>{cdn.origin}</strong> ·{" "}
@@ -1228,7 +1228,7 @@ export const OptionsApp: React.FC = () => {
                     removeBrowserPermission: true,
                   }).then(() => loadState());
                 }}
-                className="rounded border border-rose-800 bg-rose-950 px-2 py-1 text-[11px] text-rose-200"
+                className="rounded border border-danger/35 bg-alert px-2 py-1 text-[11px] text-danger"
               >
                 Revoke
               </button>
@@ -1240,11 +1240,11 @@ export const OptionsApp: React.FC = () => {
       {/* Collapsible Advanced Settings */}
       <details
         data-testid="options-advanced"
-        className="rounded-2xl border border-slate-800 bg-slate-900/60 p-5 text-xs"
+        className="rounded-2xl border border-line bg-sheet p-5 text-xs"
       >
         <summary
           data-testid="options-advanced-toggle"
-          className="cursor-pointer select-none text-sm font-bold text-slate-200 hover:text-white"
+          className="cursor-pointer select-none text-sm font-bold text-ink hover:text-ink"
         >
           Advanced Settings (Network Mode, Prompt, Glossaries, Privacy &amp; Backup)
         </summary>
@@ -1252,7 +1252,7 @@ export const OptionsApp: React.FC = () => {
         <div className="mt-4 flex flex-col gap-5">
           {/* Network Mode */}
           <div>
-            <h3 className="font-semibold text-white">Network Access</h3>
+            <h3 className="font-semibold text-ink">Network Access</h3>
             <div className="mt-2 grid grid-cols-1 md:grid-cols-2 gap-2.5">
               {(
                 [
@@ -1269,21 +1269,21 @@ export const OptionsApp: React.FC = () => {
                   }}
                   className={`rounded-xl border p-3 text-left ${
                     snapshot.network === mode
-                      ? "border-sky-500 bg-sky-950/50"
-                      : "border-slate-700 bg-slate-950 hover:border-slate-600"
+                      ? "border-copper bg-wash"
+                      : "border-edge bg-paper hover:border-edge"
                   }`}
                 >
                   <div className="font-semibold">{label}</div>
-                  <div className="text-[11px] text-slate-400 mt-1">{desc}</div>
+                  <div className="text-[11px] text-muted mt-1">{desc}</div>
                 </button>
               ))}
             </div>
           </div>
 
           {/* Quality, Prompt & Test Preview */}
-          <div className="border-t border-slate-800 pt-4 flex flex-col gap-3">
+          <div className="border-t border-line pt-4 flex flex-col gap-3">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <label className="flex flex-col gap-1 text-slate-300">
+              <label className="flex flex-col gap-1 text-secondary">
                 Translation Style
                 <select
                   value={snapshot.quality}
@@ -1293,7 +1293,7 @@ export const OptionsApp: React.FC = () => {
                       translation: { quality: e.target.value as QualityPresetName },
                     }).then(() => loadState());
                   }}
-                  className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-slate-100"
+                  className="rounded-lg border border-edge bg-paper px-3 py-1.5 text-ink"
                 >
                   {Object.values(QUALITY_PRESETS).map((q) => (
                     <option key={q.name} value={q.name}>
@@ -1311,7 +1311,7 @@ export const OptionsApp: React.FC = () => {
                 onClick={() => {
                   void saveWorker({ requestHostPermission: true });
                 }}
-                className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 font-semibold hover:bg-slate-700"
+                className="rounded-lg border border-edge bg-surface px-3 py-1.5 font-semibold hover:bg-raised"
               >
                 Request OCR Browser Host Permission
               </button>
@@ -1321,28 +1321,28 @@ export const OptionsApp: React.FC = () => {
                 onClick={() => {
                   void handlePreviewTest(false);
                 }}
-                className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 font-semibold hover:bg-slate-700"
+                className="rounded-lg border border-edge bg-surface px-3 py-1.5 font-semibold hover:bg-raised"
               >
                 Inspect Test Request
               </button>
             </div>
 
-            <label className="flex flex-col gap-1 text-slate-300">
+            <label className="flex flex-col gap-1 text-secondary">
               Custom Translation Prompt
               <textarea
                 rows={3}
                 value={promptDraft}
                 onChange={(e) => setPromptDraft(e.target.value)}
-                className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-slate-100"
+                className="rounded-lg border border-edge bg-paper px-3 py-1.5 text-ink"
               />
             </label>
 
-            <label className="flex flex-col gap-1 text-slate-300">
+            <label className="flex flex-col gap-1 text-secondary">
               Backup AI Provider (optional)
               <select
                 value={fallbackProviderId}
                 onChange={(e) => setFallbackProviderId(e.target.value)}
-                className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-slate-100"
+                className="rounded-lg border border-edge bg-paper px-3 py-1.5 text-ink"
               >
                 <option value="">None (recommended)</option>
                 {PROVIDER_PRESETS.filter((p) => p.id !== selectedPresetId).map((p) => (
@@ -1354,8 +1354,8 @@ export const OptionsApp: React.FC = () => {
             </label>
 
             {fallbackProviderId && (
-              <div className="rounded border border-amber-700 bg-amber-950/50 p-3 flex flex-col gap-2">
-                <label className="flex items-start gap-2 cursor-pointer text-amber-200">
+              <div className="rounded border border-copper/35 bg-wash p-3 flex flex-col gap-2">
+                <label className="flex items-start gap-2 cursor-pointer text-copper">
                   <input
                     type="checkbox"
                     checked={fallbackWarningAck}
@@ -1386,7 +1386,7 @@ export const OptionsApp: React.FC = () => {
                     onClick={() => {
                       void handleSaveFallback();
                     }}
-                    className="rounded bg-amber-600 px-2.5 py-1 font-semibold text-slate-950"
+                    className="rounded bg-action px-2.5 py-1 font-semibold text-white"
                   >
                     Save Backup Consent
                   </button>
@@ -1396,29 +1396,29 @@ export const OptionsApp: React.FC = () => {
           </div>
 
           {/* Glossaries & Name Suggestions */}
-          <div className="border-t border-slate-800 pt-4 flex flex-col gap-2">
-            <h3 className="font-semibold text-white">Series Glossaries &amp; Name Suggestions</h3>
+          <div className="border-t border-line pt-4 flex flex-col gap-2">
+            <h3 className="font-semibold text-ink">Series Glossaries &amp; Name Suggestions</h3>
             <div className="flex flex-wrap gap-2 items-center">
               <input
                 type="text"
                 placeholder="Series ID"
                 value={glossarySeriesDraft}
                 onChange={(e) => setGlossarySeriesDraft(e.target.value)}
-                className="rounded border border-slate-700 bg-slate-950 px-2 py-1"
+                className="rounded border border-edge bg-paper px-2 py-1"
               />
               <input
                 type="text"
                 placeholder="Original term"
                 value={glossarySourceDraft}
                 onChange={(e) => setGlossarySourceDraft(e.target.value)}
-                className="rounded border border-slate-700 bg-slate-950 px-2 py-1"
+                className="rounded border border-edge bg-paper px-2 py-1"
               />
               <input
                 type="text"
                 placeholder="English term"
                 value={glossaryTargetDraft}
                 onChange={(e) => setGlossaryTargetDraft(e.target.value)}
-                className="rounded border border-slate-700 bg-slate-950 px-2 py-1"
+                className="rounded border border-edge bg-paper px-2 py-1"
               />
               <button
                 type="button"
@@ -1451,13 +1451,13 @@ export const OptionsApp: React.FC = () => {
                     }
                   });
                 }}
-                className="rounded border border-slate-700 bg-slate-800 px-2.5 py-1 font-semibold"
+                className="rounded border border-edge bg-surface px-2.5 py-1 font-semibold"
               >
                 Add Term
               </button>
             </div>
             {glossaries.length > 0 && (
-              <div className="text-[11px] text-slate-300">
+              <div className="text-[11px] text-secondary">
                 Saved glossaries:{" "}
                 {glossaries.map((g) => `${g.seriesId} (${g.terms.length})`).join(", ")}
               </div>
@@ -1485,7 +1485,7 @@ export const OptionsApp: React.FC = () => {
                               }
                             });
                           }}
-                          className="rounded border border-emerald-700 px-2 py-0.5 text-[11px]"
+                          className="rounded border border-copper/35 px-2 py-0.5 text-[11px]"
                         >
                           Accept
                         </button>
@@ -1503,7 +1503,7 @@ export const OptionsApp: React.FC = () => {
                               }
                             });
                           }}
-                          className="rounded border border-slate-700 px-2 py-0.5 text-[11px]"
+                          className="rounded border border-edge px-2 py-0.5 text-[11px]"
                         >
                           Reject
                         </button>
@@ -1516,7 +1516,7 @@ export const OptionsApp: React.FC = () => {
           </div>
 
           {/* Cache, History, Privacy & Settings Backup */}
-          <div className="border-t border-slate-800 pt-4 flex flex-col gap-3">
+          <div className="border-t border-line pt-4 flex flex-col gap-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <label className="flex items-center gap-2 cursor-pointer">
                 <input
@@ -1535,7 +1535,7 @@ export const OptionsApp: React.FC = () => {
                 <span>Cache translations locally (no images stored)</span>
               </label>
               {cacheStats && (
-                <span className="text-slate-400">
+                <span className="text-muted">
                   OCR: {cacheStats.ocrCount} · Translations: {cacheStats.translationCount} · Edits:{" "}
                   {cacheStats.editCount} ({Math.round(cacheStats.cacheBytes / 1024)} KiB)
                 </span>
@@ -1565,8 +1565,8 @@ export const OptionsApp: React.FC = () => {
                   }}
                   className={`rounded-lg border px-3 py-1.5 font-semibold ${
                     target === "all"
-                      ? "border-rose-700 bg-rose-950 text-rose-200 hover:bg-rose-900"
-                      : "border-slate-700 bg-slate-800 hover:bg-slate-700"
+                      ? "border-danger/35 bg-alert text-danger hover:bg-alert"
+                      : "border-edge bg-surface hover:bg-raised"
                   }`}
                 >
                   {label}
@@ -1594,7 +1594,7 @@ export const OptionsApp: React.FC = () => {
                 />
                 <span>Keep local reading history (off by default)</span>
               </label>
-              <span className="text-[11px] text-slate-400">
+              <span className="text-[11px] text-muted">
                 {historyEntries.length} entries · {Object.keys(chapterMetrics).length} tracked
                 chapters
               </span>
@@ -1602,13 +1602,13 @@ export const OptionsApp: React.FC = () => {
 
             {Object.keys(chapterMetrics).length > 0 && (
               <div
-                className="space-y-1 text-[11px] text-slate-300"
+                className="space-y-1 text-[11px] text-secondary"
                 data-testid="chapter-metrics-list"
               >
                 {Object.values(chapterMetrics).map((rec) => (
                   <div
                     key={rec.chapterId}
-                    className="flex justify-between gap-2 border-b border-slate-900 py-1"
+                    className="flex justify-between gap-2 border-b border-line py-1"
                   >
                     <span>{rec.chapterId}</span>
                     <span>
@@ -1635,7 +1635,7 @@ export const OptionsApp: React.FC = () => {
                     }
                   });
                 }}
-                className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 font-semibold"
+                className="rounded-lg border border-edge bg-surface px-3 py-1.5 font-semibold"
               >
                 Export Settings Backup
               </button>
@@ -1659,7 +1659,7 @@ export const OptionsApp: React.FC = () => {
                     }
                   });
                 }}
-                className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 font-semibold"
+                className="rounded-lg border border-edge bg-surface px-3 py-1.5 font-semibold"
               >
                 Review Import
               </button>
@@ -1685,7 +1685,7 @@ export const OptionsApp: React.FC = () => {
                       }
                     });
                   }}
-                  className="rounded-lg border border-emerald-700 bg-emerald-950 px-3 py-1.5 font-semibold text-emerald-200"
+                  className="rounded-lg border border-copper/35 bg-wash px-3 py-1.5 font-semibold text-copper"
                 >
                   Confirm Import
                 </button>
@@ -1695,7 +1695,7 @@ export const OptionsApp: React.FC = () => {
             {pendingTransferReview && (
               <div
                 data-testid="transfer-review-summary"
-                className="rounded border border-amber-800 bg-amber-950/40 p-2 text-amber-200 space-y-1"
+                className="rounded border border-copper/35 bg-wash p-2 text-copper space-y-1"
               >
                 <div>
                   Transfer summary: {pendingTransferReview.review.destinations.length} destinations,{" "}
@@ -1718,7 +1718,7 @@ export const OptionsApp: React.FC = () => {
                 readOnly
                 rows={4}
                 value={exportJsonOut}
-                className="rounded border border-slate-800 bg-slate-950 p-2 font-mono text-[11px]"
+                className="rounded border border-line bg-paper p-2 font-mono text-[11px]"
               />
             )}
             <textarea
@@ -1729,7 +1729,7 @@ export const OptionsApp: React.FC = () => {
                 setImportJsonDraft(e.target.value);
                 setPendingTransferReview(null);
               }}
-              className="rounded border border-slate-800 bg-slate-950 p-2 font-mono text-[11px]"
+              className="rounded border border-line bg-paper p-2 font-mono text-[11px]"
             />
           </div>
         </div>

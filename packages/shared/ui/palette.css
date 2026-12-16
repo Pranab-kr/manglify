@@ -1,0 +1,31 @@
+:root,
+.manglify-shadow-mount {
+  color-scheme: light;
+  --paper: light-dark(#faf7f2, #171513);
+  --sheet: light-dark(#fffdf9, #211f1c);
+  --stone: light-dark(#f2ece3, #2c2925);
+  --hover: light-dark(#eae1d5, #39342f);
+  --ink: light-dark(#211c18, #f7f1e7);
+  --secondary: light-dark(#534a40, #d9cfc1);
+  --muted: light-dark(#73685d, #b9afa3);
+  --line: light-dark(#e0d8cc, #403b34);
+  --edge: light-dark(#cfc4b6, #59524b);
+  --copper: light-dark(#a64620, #f39c70);
+  --wash: light-dark(#f6e5d8, #402a20);
+  --action: #aa4821;
+  --button-face: linear-gradient(180deg, #cc693c 0%, #b95024 42%, #9f3f18 100%);
+  --button-border: light-dark(#90340f, #d27346);
+  --button-shadow:
+    inset 0 1px 0 #ffffff54, inset 0 -1px 0 #712a1070, 0 1px 2px #40190533, 0 4px 9px -4px #94361470;
+  --action-hover: #913815;
+  --danger: light-dark(#a2312a, #ffafa2);
+  --danger-wash: light-dark(#fff0eb, #412320);
+  --lift: 0 1px 2px #37200b0a, 0 6px 18px -12px #37200b24;
+  --serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+}
+
+:root[data-theme="dark"],
+.manglify-shadow-mount[data-theme="dark"] {
+  color-scheme: dark;
+  --lift: 0 1px 2px #0004, 0 8px 24px -16px #0008;
+}

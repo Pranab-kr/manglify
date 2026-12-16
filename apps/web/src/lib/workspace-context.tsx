@@ -147,6 +147,7 @@ interface WebWorkspaceContextValue {
   clearError: () => void;
 
   // Translation & worker actions
+  previewSelection: (box: Box, signal: AbortSignal) => Promise<{ source: string; english: string }>;
   translateScope: (scope: "page" | "region" | "chapter") => Promise<void>;
   retrySingleRegion: (pageIndex: number, regionId: string, bypassCache?: boolean) => Promise<void>;
   retryFailedRegions: (pageIndex: number) => Promise<void>;
@@ -648,6 +649,49 @@ export function WebWorkspaceProvider({ children }: { children: React.ReactNode }
       },
     };
   }, []);
+
+  // Cropped OCR restarts its region IDs at the first bubble. Keep it separate
+  // from page edits and page cache keys until the reader accepts the draft.
+  const previewSelection = useCallback(
+    async (box: Box, signal: AbortSignal) => {
+      const db = dbRef.current;
+      const original = pagesRef.current[activePageIndex];
+      if (!db || !original) throw new Error("Open a page first.");
+      const page: WebPageState = {
+        ...original,
+        regions: [],
+        editsById: new Map(),
+        removedRegionIds: new Set(),
+        addedRegions: [],
+        explicitOrder: undefined,
+      };
+      const { jobResult } = await runWebPageTranslation({
+        page,
+        getLivePage: () => (pagesRef.current[activePageIndex] === original ? page : undefined),
+        cropBounds: box,
+        glossary: toSharedSeriesGlossary(activeGlossary),
+        contextWindow: [],
+        pipelineSettings: buildPipelineDeps(),
+        db,
+        signal,
+      });
+      signal.throwIfAborted();
+      if (jobResult.stale) throw new Error("The page changed. Select the text again.");
+      if (jobResult.error) throw new Error(jobResult.error.message);
+      const lines = jobResult.regions.filter((r) => r.sourceText.trim());
+      if (!lines.length) throw new Error("No text found. Redraw the area or type the text below.");
+      if (lines.some((r) => r.status !== "translated" || !r.translatedText?.trim())) {
+        throw new Error(
+          "Some text could not be translated. Try a smaller area or type the translation.",
+        );
+      }
+      return {
+        source: lines.map((r) => r.sourceText).join("\n"),
+        english: lines.map((r) => r.translatedText).join("\n"),
+      };
+    },
+    [activePageIndex, activeGlossary, buildPipelineDeps],
+  );
 
   const translateScope = useCallback(
     async (scope: "page" | "region" | "chapter"): Promise<void> => {
@@ -1301,6 +1345,7 @@ export function WebWorkspaceProvider({ children }: { children: React.ReactNode }
         const now = Date.now();
         const livePage = pagesRef.current[pageIndex] ?? page;
         const nextRegions = livePage.regions.map((r) => {
+          if (livePage.editsById.get(r.id)?.textBox) return r;
           const patch = r.workerRegionId ? patchByWorkerId.get(r.workerRegionId) : undefined;
           if (!patch) {
             return { ...r, patchExpired: false };
@@ -2252,6 +2297,7 @@ export function WebWorkspaceProvider({ children }: { children: React.ReactNode }
     setHoldCompare,
     clearError: () => setLastError(null),
 
+    previewSelection,
     translateScope,
     retrySingleRegion,
     retryFailedRegions,

@@ -1,3 +1,4 @@
+import { readTheme, themeChanged } from "../../src/theme.js";
 import "../../src/overlay.css";
 import type { Box, Cleaning, ReadingDirection, SourceLanguage } from "@manglify/shared/contracts";
 import { DEFAULT_SFX_PREFERENCE, type SfxPreference } from "@manglify/shared/layout";
@@ -128,6 +129,13 @@ export default defineContentScript({
     const getRuntimeUrl = browser.runtime.getURL as (path: string) => string;
     const stylesheetUrl = getRuntimeUrl("content-scripts/content.css");
     const mounted = mountOverlayShadowDom({ stylesheetUrl });
+    // Only request appearance. Other local storage changes can contain credentials.
+    const refreshTheme = () => {
+      void readTheme().then((theme) => {
+        mounted.mountNode.dataset.theme = theme;
+      });
+    };
+    refreshTheme();
     const reactRoot: Root = createRoot(mounted.mountNode);
 
     let scanner!: ReaderScanner;
@@ -1392,6 +1400,10 @@ export default defineContentScript({
       rawMsg: unknown,
     ): Promise<ChromeTranslateDocumentResponse> | undefined => {
       if (!rawMsg || typeof rawMsg !== "object") return;
+      if ("type" in rawMsg && rawMsg.type === themeChanged) {
+        refreshTheme();
+        return;
+      }
       const msg = rawMsg as
         | {
             type?: "bg:sessionActivated";

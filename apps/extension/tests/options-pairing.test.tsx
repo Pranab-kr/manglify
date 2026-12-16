@@ -10,6 +10,17 @@ import type {
   SanitizedExtensionSettingsSnapshot,
 } from "../src/protocol.js";
 
+vi.mock("wxt/browser", () => ({
+  browser: {
+    storage: {
+      local: {
+        get: async () => ({}),
+        onChanged: { addListener: vi.fn(), removeListener: vi.fn() },
+      },
+    },
+  },
+}));
+
 const sentMessages: ExtensionRuntimeMessage[] = [];
 const requestedUserGestureOrigins: string[] = [];
 let mockSnapshot: SanitizedExtensionSettingsSnapshot;
@@ -294,6 +305,7 @@ describe("OptionsApp paired PC revocation UI", () => {
         await Promise.resolve();
       });
 
+      expect(container.querySelector('[data-testid="options-chrome-panel"]')).toBeNull();
       const chromeEngineBtn = container.querySelector(
         '[data-testid="options-engine-chrome"]',
       ) as HTMLButtonElement;
@@ -309,6 +321,7 @@ describe("OptionsApp paired PC revocation UI", () => {
         ),
       ).toBe(true);
 
+      expect(container.querySelector('[data-testid="options-provider-key"]')).toBeNull();
       const sampleBtn = container.querySelector(
         '[data-testid="options-chrome-sample-btn"]',
       ) as HTMLButtonElement;

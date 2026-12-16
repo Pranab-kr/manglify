@@ -1,1 +1,21 @@
 @import "tailwindcss";
+@import "../../../../packages/shared/ui/controls.css";
+
+.preferences header {
+  gap: 14px;
+}
+.preferences header h1 {
+  font-size: 30px;
+}
+.preferences button[aria-pressed="true"] {
+  box-shadow: inset 0 0 0 1px var(--copper);
+}
+.preferences button p {
+  line-height: 1.55;
+  font-size: 13px;
+}
+.preferences > [role="status"] {
+  position: sticky;
+  top: 8px;
+  z-index: 2;
+}

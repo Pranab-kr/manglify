@@ -14,6 +14,7 @@ import {
   type ExpiredPatchPolicy,
 } from "@/lib/export";
 import type { WebPageState } from "@/lib/reader-pipeline";
+import { RegionSelection } from "./RegionSelection";
 
 export interface PageStageProps {
   page: WebPageState;
@@ -25,6 +26,7 @@ export interface PageStageProps {
   compareOriginal: boolean;
   selectedRegionId: string | null;
   cropMode: boolean;
+  cropLocked?: boolean;
   cropBounds: Box | null;
   expiredPatchPolicy: ExpiredPatchPolicy;
   stripMode?: boolean;
@@ -43,6 +45,7 @@ export function PageStage({
   compareOriginal,
   selectedRegionId,
   cropMode,
+  cropLocked = false,
   cropBounds,
   expiredPatchPolicy,
   stripMode = false,
@@ -51,7 +54,6 @@ export function PageStage({
   onPlanComputed,
 }: PageStageProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
-  const dragStartRef = useRef<{ x: number; y: number } | null>(null);
   const [stageSize, setStageSize] = useState<{ width: number; height: number }>(() => ({
     width: Math.min(860, page.entry.width),
     height: Math.round(Math.min(860, page.entry.width) * (page.entry.height / page.entry.width)),
@@ -121,58 +123,17 @@ export function PageStage({
 
   const aspectRatio = `${page.entry.width} / ${page.entry.height}`;
 
-  const toNormPoint = (clientX: number, clientY: number) => {
-    const el = stageRef.current;
-    if (!el) return { x: 0, y: 0 };
-    const rect = el.getBoundingClientRect();
-    const cr = computeContainedContentRect(
-      rect.width,
-      rect.height,
-      page.entry.width,
-      page.entry.height,
-    );
-    const x = Math.max(0, Math.min(1, (clientX - rect.left - cr.x) / Math.max(1, cr.width)));
-    const y = Math.max(0, Math.min(1, (clientY - rect.top - cr.y) / Math.max(1, cr.height)));
-    return { x, y };
-  };
-
   return (
     <div
       ref={stageRef}
       data-testid={`page-stage-${pageIndex}`}
       data-source-id={page.entry.sourceId}
       data-source-digest={page.entry.sourceDigest}
-      className={`relative select-none overflow-hidden bg-slate-900 ${
-        stripMode ? "w-full" : "mx-auto w-full max-w-[860px] rounded-lg border border-slate-800"
+      className={`relative select-none overflow-hidden bg-sheet ${
+        stripMode ? "w-full" : "mx-auto w-full max-w-[860px] shadow-md"
       }`}
       style={{
         aspectRatio,
-        maxHeight: stripMode ? undefined : "80vh",
-      }}
-      onPointerDown={(ev) => {
-        if (!cropMode || !onChangeCropBounds) return;
-        if ((ev.target as HTMLElement).closest("[data-region-id]")) return;
-        const pt = toNormPoint(ev.clientX, ev.clientY);
-        dragStartRef.current = pt;
-        ev.currentTarget.setPointerCapture(ev.pointerId);
-      }}
-      onPointerMove={(ev) => {
-        if (!dragStartRef.current || !onChangeCropBounds) return;
-        const curr = toNormPoint(ev.clientX, ev.clientY);
-        const start = dragStartRef.current;
-        const x = Math.min(start.x, curr.x);
-        const y = Math.min(start.y, curr.y);
-        const width = Math.max(0.02, Math.abs(curr.x - start.x));
-        const height = Math.max(0.02, Math.abs(curr.y - start.y));
-        onChangeCropBounds({
-          x,
-          y,
-          width: Math.min(width, 1 - x),
-          height: Math.min(height, 1 - y),
-        });
-      }}
-      onPointerUp={() => {
-        dragStartRef.current = null;
       }}
     >
       {objectUrl ? (
@@ -184,7 +145,7 @@ export function PageStage({
           className="pointer-events-none block h-full w-full object-contain"
         />
       ) : (
-        <div className="flex h-full w-full items-center justify-center text-xs text-slate-400">
+        <div className="flex h-full w-full items-center justify-center text-xs text-muted">
           Page queued outside decode window ({page.entry.displayPath})
         </div>
       )}
@@ -193,7 +154,8 @@ export function PageStage({
       <div
         data-testid={`overlay-layer-${pageIndex}`}
         data-comparing={String(compareOriginal)}
-        className={`absolute inset-0 transition-opacity duration-75 ${
+        inert={cropMode || compareOriginal}
+        className={`absolute inset-0 motion-safe:transition-opacity motion-safe:duration-75 ${
           compareOriginal ? "pointer-events-none opacity-0" : "opacity-100"
         }`}
       >
@@ -210,8 +172,8 @@ export function PageStage({
                 onClick={() => onSelectRegion(item.id)}
                 className={`absolute rounded border-2 border-dashed ${
                   selectedRegionId === item.id
-                    ? "border-amber-400 bg-amber-500/15"
-                    : "border-rose-400/70 bg-rose-500/10"
+                    ? "border-copper bg-pressed/15"
+                    : "border-danger bg-danger/10"
                 }`}
                 style={{
                   left: `${item.textBoxPx.x}px`,
@@ -285,7 +247,7 @@ export function PageStage({
                 onClick={() => onSelectRegion(item.id)}
                 title={item.expandable && item.translatedText ? item.translatedText : undefined}
                 className={`absolute appearance-none overflow-hidden border-0 p-0 text-left focus:outline-none ${
-                  selectedRegionId === item.id ? "ring-1 ring-sky-400/75" : ""
+                  selectedRegionId === item.id ? "ring-1 ring-copper/75" : ""
                 }`}
                 style={{
                   left: `${left}px`,
@@ -336,17 +298,13 @@ export function PageStage({
         })}
       </div>
 
-      {/* Crop Selection Box */}
-      {cropMode && cropBounds && (
-        <div
-          data-testid={`crop-box-${pageIndex}`}
-          className="pointer-events-none absolute border-2 border-sky-400 bg-sky-500/15"
-          style={{
-            left: `${contentRect.x + cropBounds.x * contentRect.width}px`,
-            top: `${contentRect.y + cropBounds.y * contentRect.height}px`,
-            width: `${cropBounds.width * contentRect.width}px`,
-            height: `${cropBounds.height * contentRect.height}px`,
-          }}
+      {cropMode && onChangeCropBounds && (
+        <RegionSelection
+          box={cropBounds}
+          rect={contentRect}
+          pageIndex={pageIndex}
+          onChange={onChangeCropBounds}
+          disabled={cropLocked}
         />
       )}
     </div>

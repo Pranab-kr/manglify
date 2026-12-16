@@ -654,7 +654,7 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
                       top: `${item.textBoxPx.y}px`,
                       width: `${item.textBoxPx.width}px`,
                       height: `${item.textBoxPx.height}px`,
-                      border: "1px dashed #f59e0b",
+                      border: "1px dashed var(--copper)",
                       background: "transparent",
                       pointerEvents: props.inspectMode ? "auto" : "none",
                       cursor: props.inspectMode ? "pointer" : "default",
@@ -681,7 +681,7 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
                 top: `${item.boxPx.y}px`,
                 width: `${item.boxPx.width}px`,
                 height: `${item.boxPx.height}px`,
-                background: hasSeparateFill ? "transparent" : "rgba(15, 23, 42, 0.92)",
+                background: hasSeparateFill ? "transparent" : "rgba(29, 25, 22, 0.92)",
                 color: item.inkHex,
                 fontFamily: item.fontFamily,
                 fontSize: `${item.fontSizePx}px`,
@@ -788,7 +788,7 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
             inset: 0,
             zIndex: 18,
             cursor: "crosshair",
-            background: "rgba(2, 6, 23, 0.14)",
+            background: "rgba(33, 24, 16, 0.14)",
             pointerEvents: "auto",
             touchAction: "none",
           }}
@@ -799,14 +799,14 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
               top: "14px",
               left: "50%",
               transform: "translateX(-50%)",
-              background: "rgba(15, 23, 42, 0.94)",
+              background: "rgba(29, 25, 22, 0.94)",
               color: "#e2e8f0",
-              border: "1px solid #38bdf8",
+              border: "1px solid var(--copper)",
               borderRadius: "999px",
               padding: "6px 14px",
               fontSize: "12px",
               fontWeight: 600,
-              boxShadow: "0 8px 20px rgba(2, 6, 23, 0.55)",
+              boxShadow: "0 8px 20px rgba(33, 24, 16, 0.55)",
               pointerEvents: "none",
               whiteSpace: "nowrap",
             }}
@@ -822,8 +822,8 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
                 top: `${Math.min(regionDragRect.startY, regionDragRect.currY)}px`,
                 width: `${Math.abs(regionDragRect.currX - regionDragRect.startX)}px`,
                 height: `${Math.abs(regionDragRect.currY - regionDragRect.startY)}px`,
-                border: "2px solid #38bdf8",
-                background: "rgba(56, 189, 248, 0.2)",
+                border: "2px solid var(--copper)",
+                background: "rgba(178, 85, 44, 0.2)",
                 borderRadius: "4px",
                 pointerEvents: "none",
               }}
@@ -886,8 +886,8 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
               position: "fixed",
               zIndex: 19,
               boxSizing: "border-box",
-              border: "2px dashed #38bdf8",
-              background: "rgba(56, 189, 248, 0.16)",
+              border: "2px dashed var(--copper)",
+              background: "rgba(178, 85, 44, 0.16)",
               left: `${selectionPixelRect.x}px`,
               top: `${selectionPixelRect.y}px`,
               width: `${selectionPixelRect.width}px`,
@@ -902,7 +902,7 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
               aria-label="Move or resize selection box with arrow keys and Shift plus arrow keys"
               onKeyDown={handleSelectionKeyDown}
               style={{
-                background: "#0284c7",
+                background: "var(--action)",
                 color: "#ffffff",
                 fontSize: "11px",
                 padding: "2px 6px",
@@ -961,7 +961,7 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
                 height: "16px",
                 borderRadius: "999px",
                 border: "2px solid #ffffff",
-                background: "#0284c7",
+                background: "var(--action)",
                 cursor: "nwse-resize",
                 touchAction: "none",
                 padding: 0,
@@ -1032,17 +1032,33 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
           width: `${FAB_SIZE_PX}px`,
           height: `${FAB_SIZE_PX}px`,
           borderRadius: "999px",
-          background: "#0284c7",
+          background: "var(--button-face)",
           color: "#ffffff",
-          border: "2px solid #7dd3fc",
+          border: "2px solid var(--copper)",
           fontWeight: 800,
           fontSize: "14px",
-          boxShadow: "0 6px 18px rgba(2, 6, 23, 0.45)",
+          boxShadow: "0 6px 18px rgba(33, 24, 16, 0.45)",
           cursor: "pointer",
           pointerEvents: "auto",
         }}
       >
-        M
+        <svg
+          width="26"
+          height="26"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.8"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M5 18C-1 12 3 3 12 3S25 14 17 18Q14 20 10 19L5 22Z" />
+          <path
+            fill="currentColor"
+            stroke="none"
+            d="M6 8q3-1 5.5 1v6q-3-2-5.5-1zm12 0q-3-1-5.5 1v6q3-2 5.5-1z"
+          />
+        </svg>
       </button>
 
       {/* Collapsible Quick Drawer */}
@@ -1057,16 +1073,16 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
             position: "fixed",
             zIndex: 25,
             left: `${Math.min(Math.max(16, clampedFab.x), Math.max(16, viewportW - 356))}px`,
-            top: `${Math.min(Math.max(16, clampedFab.y + FAB_SIZE_PX + 8), Math.max(16, viewportH - 420))}px`,
-            width: "340px",
-            maxHeight: "75vh",
+            top: `${Math.min(Math.max(16, clampedFab.y + FAB_SIZE_PX + 8), Math.max(16, viewportH - 540))}px`,
+            width: "min(340px, 100vw - 32px)",
+            maxHeight: "min(524px, 100dvh - 32px)",
             overflowY: "auto",
-            background: "#0f172a",
-            color: "#f8fafc",
-            border: "1px solid #334155",
-            borderRadius: "10px",
-            padding: "12px",
-            boxShadow: "0 14px 32px rgba(2, 6, 23, 0.7)",
+            background: "var(--sheet)",
+            color: "var(--ink)",
+            border: "1px solid var(--line)",
+            borderRadius: "16px",
+            padding: "15px",
+            boxShadow: "0 3px 8px #24170d22, 0 18px 48px #24170d40",
             display: "flex",
             flexDirection: "column",
             gap: "10px",
@@ -1074,7 +1090,15 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
           }}
         >
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-            <strong style={{ fontSize: "14px", color: "#f8fafc" }}>Manglify</strong>
+            <strong
+              style={{
+                font: "bold 23px var(--serif)",
+                letterSpacing: "-.04em",
+                color: "var(--ink)",
+              }}
+            >
+              Manglify
+            </strong>
             <div style={{ display: "flex", gap: "6px" }}>
               {props.onOpenOptions && (
                 <button
@@ -1103,8 +1127,8 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
               data-testid="interrupted-job-banner"
               role="alert"
               style={{
-                background: "#451a03",
-                border: "1px solid #f59e0b",
+                background: "var(--wash)",
+                border: "1px solid var(--copper)",
                 borderRadius: "6px",
                 padding: "8px",
                 fontSize: "12px",
@@ -1134,9 +1158,9 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
               data-testid="overlay-error-banner"
               role="alert"
               style={{
-                background: "#450a0a",
-                color: "#fecaca",
-                border: "1px solid #ef4444",
+                background: "var(--danger-wash)",
+                color: "var(--danger)",
+                border: "1px solid var(--danger)",
                 borderRadius: "6px",
                 padding: "8px",
                 fontSize: "12px",
@@ -1198,7 +1222,8 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
                 style={{
                   ...btnSmallStyle,
                   flex: 1,
-                  background: props.scope === sc ? "#0284c7" : "#1e293b",
+                  color: props.scope === sc ? "white" : "var(--ink)",
+                  background: props.scope === sc ? "var(--button-face)" : "var(--stone)",
                 }}
               >
                 {sc === "page"
@@ -1215,9 +1240,9 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
               <div
                 style={{
                   fontSize: "11px",
-                  color: "#7dd3fc",
-                  background: "rgba(2, 132, 199, 0.16)",
-                  border: "1px solid rgba(56, 189, 248, 0.45)",
+                  color: "var(--copper)",
+                  background: "rgba(178, 85, 44, 0.16)",
+                  border: "1px solid rgba(178, 85, 44, 0.45)",
                   borderRadius: "6px",
                   padding: "6px 8px",
                   lineHeight: "1.35",
@@ -1228,7 +1253,7 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
               </div>
               <details
                 onToggle={(e) => setFineTune(e.currentTarget.open)}
-                style={{ fontSize: "11px", color: "#94a3b8" }}
+                style={{ fontSize: "11px", color: "var(--muted)" }}
               >
                 <summary style={{ cursor: "pointer", userSelect: "none" }}>
                   Fine-tune selection coordinates
@@ -1242,7 +1267,7 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
                   }}
                 >
                   {(["x", "y", "width", "height"] as const).map((field) => (
-                    <label key={field} style={{ fontSize: "11px", color: "#94a3b8" }}>
+                    <label key={field} style={{ fontSize: "11px", color: "var(--muted)" }}>
                       {field.toUpperCase()}
                       <input
                         type="number"
@@ -1295,8 +1320,8 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
                 }
                 style={inputStyle}
               >
-                <option value="rtl">RTL (Manga)</option>
-                <option value="ltr">LTR</option>
+                <option value="rtl">Right to left</option>
+                <option value="ltr">Left to right</option>
                 <option value="vertical-strip">Vertical Strip</option>
               </select>
             </label>
@@ -1305,7 +1330,7 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
           {/* Toggles: SFX, Compare Original, Inspect */}
           <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
             <label style={fieldLabelStyle}>
-              <span>SFX Mode</span>
+              <span>Sound effects</span>
               <select
                 data-testid="sfx-preference"
                 value={effectiveSfxPreference}
@@ -1318,7 +1343,7 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
                 }}
                 style={inputStyle}
               >
-                <option value="preserve">Preserve art (default)</option>
+                <option value="preserve">Keep artwork</option>
                 <option value="caption">Caption</option>
                 <option value="clean-and-replace">Clean &amp; Replace</option>
               </select>
@@ -1330,7 +1355,7 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
               onClick={() => props.onChangeProps({ compareOriginal: !props.compareOriginal })}
               style={btnSmallStyle}
             >
-              {props.compareOriginal ? "View: Original" : "View: English"}
+              {props.compareOriginal ? "Show English" : "Compare"}
             </button>
             <button
               type="button"
@@ -1338,9 +1363,15 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
               onPointerDown={() => setHoldCompare(true)}
               onPointerUp={() => setHoldCompare(false)}
               onPointerLeave={() => setHoldCompare(false)}
+              onPointerCancel={() => setHoldCompare(false)}
+              onBlur={() => setHoldCompare(false)}
+              onKeyDown={(event) => {
+                if (event.key === " " || event.key === "Enter") setHoldCompare(true);
+              }}
+              onKeyUp={() => setHoldCompare(false)}
               style={btnSmallStyle}
             >
-              Hold Original
+              Hold for original
             </button>
             <button
               type="button"
@@ -1349,7 +1380,8 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
               onClick={() => props.onChangeProps({ inspectMode: !props.inspectMode })}
               style={{
                 ...btnSmallStyle,
-                background: props.inspectMode ? "#0284c7" : "#1e293b",
+                color: props.inspectMode ? "white" : "var(--ink)",
+                background: props.inspectMode ? "var(--button-face)" : "var(--stone)",
               }}
             >
               {props.inspectMode ? "Inspect: ON" : "Inspect"}
@@ -1363,8 +1395,9 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
               }
               style={{
                 ...btnSmallStyle,
-                background: props.autoScrollTranslate ? "#047857" : "#1e293b",
-                borderColor: props.autoScrollTranslate ? "#10b981" : "#475569",
+                color: props.autoScrollTranslate ? "white" : "var(--ink)",
+                background: props.autoScrollTranslate ? "var(--button-face)" : "var(--stone)",
+                borderColor: props.autoScrollTranslate ? "var(--copper)" : "var(--edge)",
               }}
             >
               {props.autoScrollTranslate ? "Auto Scroll: ON" : "Auto Scroll: OFF"}
@@ -1392,7 +1425,11 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
               type="button"
               data-testid="cancel-btn"
               onClick={props.onCancel}
-              style={{ ...btnSmallStyle, background: "#7f1d1d", borderColor: "#ef4444" }}
+              style={{
+                ...btnSmallStyle,
+                background: "var(--danger-wash)",
+                borderColor: "var(--danger)",
+              }}
             >
               Cancel
             </button>
@@ -1419,16 +1456,16 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
                 fontWeight: 600,
                 color:
                   props.chapterProgress.status === "completed"
-                    ? "#86efac"
+                    ? "var(--ink)"
                     : props.chapterProgress.status === "paused"
-                      ? "#fde68a"
+                      ? "var(--copper)"
                       : props.chapterProgress.status === "cancelled"
-                        ? "#fca5a5"
-                        : "#7dd3fc",
-                background: "#020617",
+                        ? "var(--danger)"
+                        : "var(--copper)",
+                background: "var(--paper)",
                 padding: "6px 8px",
                 borderRadius: "6px",
-                border: "1px solid #1e293b",
+                border: "1px solid var(--stone)",
               }}
             >
               {props.chapterProgress.message ??
@@ -1454,7 +1491,7 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
                           }`
                         : `Ready · ${props.chapterProgress.total} panels`)}
               {!!props.chapterProgress.emptyPanels?.length && (
-                <div style={{ color: "#fde68a" }}>
+                <div style={{ color: "var(--copper)" }}>
                   {props.chapterProgress.emptyPanels.length}{" "}
                   {props.chapterProgress.emptyPanels.length === 1 ? "panel" : "panels"} with no text
                   detected. Choose a panel, then drag over the text.
@@ -1497,11 +1534,11 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
             aria-live="polite"
             style={{
               fontSize: "12px",
-              color: "#cbd5e1",
-              background: "#020617",
+              color: "var(--secondary)",
+              background: "var(--paper)",
               padding: "6px 8px",
               borderRadius: "6px",
-              border: "1px solid #1e293b",
+              border: "1px solid var(--stone)",
             }}
           >
             {props.progress
@@ -1514,8 +1551,8 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
             <div
               data-testid="visible-capture-preview"
               style={{
-                background: "#020617",
-                border: "1px solid #38bdf8",
+                background: "var(--paper)",
+                border: "1px solid var(--copper)",
                 borderRadius: "6px",
                 padding: "8px",
                 display: "flex",
@@ -1562,8 +1599,8 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
             <div
               data-testid="region-inspector"
               style={{
-                background: "#020617",
-                border: "1px solid #334155",
+                background: "var(--paper)",
+                border: "1px solid var(--line)",
                 borderRadius: "6px",
                 padding: "8px",
                 display: "flex",
@@ -1571,7 +1608,7 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
                 gap: "6px",
               }}
             >
-              <div style={{ fontSize: "11px", color: "#94a3b8" }}>
+              <div style={{ fontSize: "11px", color: "var(--muted)" }}>
                 Confidence: <strong>{formatConfidence(selectedRegion.confidence)}</strong> ·
                 Provider: <strong>{selectedRegion.providerId ?? "none"}</strong>
               </div>
@@ -1641,11 +1678,11 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
 };
 
 const btnSmallStyle: React.CSSProperties = {
-  border: "1px solid #334155",
-  background: "#1e293b",
-  color: "#f8fafc",
-  padding: "4px 8px",
-  borderRadius: "6px",
+  border: "1px solid var(--line)",
+  background: "var(--stone)",
+  color: "var(--ink)",
+  padding: "6px 9px",
+  borderRadius: "8px",
   cursor: "pointer",
   fontSize: "12px",
   fontWeight: 600,
@@ -1653,8 +1690,10 @@ const btnSmallStyle: React.CSSProperties = {
 
 const btnPrimaryStyle: React.CSSProperties = {
   ...btnSmallStyle,
-  background: "#0284c7",
-  borderColor: "#38bdf8",
+  color: "white",
+  background: "var(--button-face)",
+  borderColor: "var(--button-border)",
+  boxShadow: "var(--button-shadow)",
 };
 
 const fieldLabelStyle: React.CSSProperties = {
@@ -1662,14 +1701,14 @@ const fieldLabelStyle: React.CSSProperties = {
   flexDirection: "column",
   gap: "3px",
   fontSize: "11px",
-  color: "#94a3b8",
+  color: "var(--muted)",
 };
 
 const inputStyle: React.CSSProperties = {
   width: "100%",
-  background: "#1e293b",
-  color: "#f8fafc",
-  border: "1px solid #334155",
+  background: "var(--stone)",
+  color: "var(--ink)",
+  border: "1px solid var(--line)",
   borderRadius: "5px",
   padding: "4px 6px",
   fontSize: "12px",

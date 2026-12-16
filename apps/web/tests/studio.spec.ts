@@ -53,6 +53,196 @@ function makePng(width: number, height: number, rgb: [number, number, number]): 
   ]);
 }
 
+async function drawStudioSelection(page: import("@playwright/test").Page) {
+  await page.getByTestId("studio-select-text").click({ timeout: 3000 });
+  const stage = await page.getByTestId("page-stage-0").boundingBox();
+  if (!stage) throw Error("Missing page");
+  await page.mouse.move(stage.x + 240, stage.y + 190);
+  await page.mouse.down();
+  await page.mouse.move(stage.x + 40, stage.y + 60, { steps: 5 });
+  await page.mouse.up();
+  return page.getByTestId("crop-box-0");
+}
+
+test("Studio draws, moves, resizes and translates only the selected area", async ({ page }) => {
+  const mocks = await startMockServers();
+  try {
+    await configureMockEndpoints(page, mocks.port);
+    await page.getByTestId("nav-open").click();
+    await page.getByTestId("home-file-input").setInputFiles({
+      name: "selection.png",
+      mimeType: "image/png",
+      buffer: makePng(860, 1290, [242, 240, 230]),
+    });
+    await page.getByTestId("home-open-studio").click();
+    const box = await drawStudioSelection(page);
+    await expect(box).toHaveCSS("width", "200px");
+    const first = await box.boundingBox();
+    if (!first) throw Error("Missing selection");
+    await box.hover();
+    await page.mouse.down();
+    await page.mouse.move(first.x + 130, first.y + 85);
+    await page.mouse.up();
+    const moved = await box.boundingBox();
+    expect(moved?.x).toBeCloseTo(first.x + 30, 0);
+    expect(moved?.y).toBeCloseTo(first.y + 20, 0);
+    await page.getByLabel("Resize bottom right").hover();
+    await page.mouse.down();
+    await page.mouse.move(first.x + 270, first.y + 180);
+    await page.mouse.up();
+    await expect(box).toHaveCSS("width", "240px");
+    const request = page.waitForRequest(
+      (req) => req.method() === "POST" && req.url().includes("/api/v1/ocr"),
+    );
+    await page.getByRole("button", { name: "Translate selection" }).click();
+    const bytes = (await request).postDataBuffer();
+    expect(bytes?.readUInt32BE(16)).toBe(240);
+    expect(bytes?.readUInt32BE(20)).toBe(160);
+    await expect(page.getByTestId("studio-new-english")).toHaveValue(/First bubble line/);
+    await expect(page.locator("[data-region-id]")).toHaveCount(0);
+    await page.getByTestId("studio-add-region").click();
+    const region = page.locator('[data-region-id*="::manual-"]');
+    await expect(region).toContainText("First bubble line");
+    await expect(page.locator('[data-testid^="studio-bound-"]')).toHaveCount(0);
+    await page.getByRole("button", { name: "Adjust area" }).click();
+    await box.focus();
+    await page.keyboard.press("ArrowRight");
+    await page.getByRole("button", { name: "Apply area" }).click();
+    const changed = await region.boundingBox();
+    await page.getByTestId("studio-undo").click();
+    await expect.poll(async () => (await region.boundingBox())?.x).toBeLessThan(changed?.x ?? 0);
+    await page.getByTestId("studio-select-text").click();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("studio-select-text")).toHaveAttribute("aria-pressed", "false");
+    await expect(region).toHaveCount(1);
+  } finally {
+    await mocks.close();
+  }
+});
+
+test("touch selection stays anchored while scrolling a long strip", async ({ page, context }) => {
+  await page.setViewportSize({ width: 390, height: 780 });
+  await page.goto("/");
+  await page.getByTestId("home-file-input").setInputFiles({
+    name: "touch.png",
+    mimeType: "image/png",
+    buffer: makePng(600, 4200, [230, 226, 220]),
+  });
+  await page.getByTestId("home-open-studio").click();
+  await page.getByTestId("studio-select-text").click();
+  await expect(page.getByTestId("studio-export-page")).toBeHidden();
+  const stage = page.getByTestId("page-stage-0");
+  await page.mouse.move(160, 340);
+  await page.mouse.wheel(0, 620);
+  await expect.poll(() => stage.evaluate((el) => el.getBoundingClientRect().top)).toBeLessThan(0);
+  const cdp = await context.newCDPSession(page);
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: [{ x: 70, y: 220 }],
+  });
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchMove",
+    touchPoints: [{ x: 250, y: 335 }],
+  });
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await cdp.detach();
+  const box = page.getByTestId("crop-box-0");
+  await expect(box).toBeInViewport({ ratio: 1 });
+  const rect = await box.boundingBox();
+  expect(rect?.width).toBeCloseTo(180, 0);
+  expect(rect?.height).toBeCloseTo(115, 0);
+  await expect(page.getByTestId("studio-add-region")).toBeInViewport({ ratio: 1, timeout: 1500 });
+  await page.getByTestId("studio-new-english").fill("On the page");
+  await page.getByTestId("studio-add-region").click();
+  await expect(page.locator("[data-region-id]")).toContainText("On the page");
+  await expect(page.locator("header")).toBeInViewport({ ratio: 1 });
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
+});
+
+test("copper buttons have depth and respect reduced motion", async ({ page }) => {
+  await page.goto("/");
+  const primary = page.locator("label").filter({ has: page.getByTestId("home-file-input") });
+  await expect(primary).toHaveCSS("background-image", /linear-gradient/, { timeout: 2000 });
+  await expect(primary).toHaveCSS("box-shadow", /inset/);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await primary.hover();
+  await expect(primary).toHaveCSS("transition-duration", "0s");
+  await expect(primary).toHaveCSS("transform", "none");
+  await expect(page.locator(".cover")).toHaveCSS("animation-name", "none");
+});
+
+test("scrolling tall artwork keeps Reader and Studio controls in reach", async ({ page }) => {
+  await page.goto("/");
+  await page.getByTestId("home-file-input").setInputFiles({
+    name: "strip.png",
+    mimeType: "image/png",
+    buffer: makePng(600, 4200, [250, 247, 242]),
+  });
+  await page.getByTestId("home-open-reader").click();
+  await page.getByTestId("view-mode-single").click();
+  for (const control of ["translate-page-btn", "view-mode-vertical-strip", "studio-compare"]) {
+    if (control === "view-mode-vertical-strip") {
+      await page.getByTestId(control).click();
+      await page.setViewportSize({ width: 390, height: 780 });
+    }
+    if (control === "studio-compare") await page.getByTestId("nav-studio").click();
+    const stage = page.getByTestId("page-stage-0");
+    await expect(stage).toBeInViewport();
+    const before = await stage.evaluate((el) => el.getBoundingClientRect().top);
+    await page.mouse.move(180, 480);
+    await page.mouse.wheel(0, 540);
+    await expect
+      .poll(() => stage.evaluate((el) => el.getBoundingClientRect().top))
+      .toBeLessThan(before - 100);
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
+    await expect(page.getByTestId(control)).toBeInViewport();
+    await expect(page.locator("header")).toBeInViewport();
+  }
+});
+
+test("Stop stays visible while scrolling during translation", async ({ page }) => {
+  const mocks = await startMockServers();
+  try {
+    await configureMockEndpoints(page, mocks.port);
+    await page.getByTestId("nav-open").click();
+    await page.getByTestId("home-file-input").setInputFiles({
+      name: "long-page.png",
+      mimeType: "image/png",
+      buffer: makePng(800, 4000, [242, 242, 242]),
+    });
+    await page.getByTestId("home-open-reader").click();
+    await page.setViewportSize({ width: 390, height: 780 });
+    await page.getByTestId("view-mode-single").click();
+    mocks.setDelayNextLlm(true);
+    await page.getByTestId("translate-page-btn").click();
+    await mocks.waitForDelayedLlmStart();
+    const stage = page.getByTestId("page-stage-0");
+    await page.mouse.move(185, 500);
+    await page.mouse.wheel(0, 1200);
+    await expect.poll(() => stage.evaluate((el) => el.getBoundingClientRect().top)).toBeLessThan(0);
+    for (const id of ["cancel-translation-btn", "compare-toggle", "reader-next-page"]) {
+      await expect(page.getByTestId(id)).toBeInViewport({ ratio: 1 });
+    }
+    await page.getByTestId("cancel-translation-btn").click();
+    mocks.releaseDelayedLlm();
+    await expect(page.getByTestId("cancel-translation-btn")).toBeHidden();
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
+  } finally {
+    mocks.releaseDelayedLlm();
+    await mocks.close();
+  }
+});
+
+test("the chosen color scheme survives navigation and reload", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Use dark theme" }).click({ timeout: 3000 });
+  await page.getByTestId("nav-settings").click();
+  await page.reload();
+  await expect(page.locator("html")).toHaveCSS("color-scheme", "dark");
+  await page.getByRole("button", { name: "Use light theme" }).click();
+  await expect(page.locator("html")).toHaveCSS("color-scheme", "light");
+});
+
 async function readBody(req: IncomingMessage): Promise<Buffer> {
   const chunks: Buffer[] = [];
   for await (const chunk of req) {
@@ -544,6 +734,7 @@ test.describe("Manglify Phase 5 Web Reader and Studio E2E", () => {
       await expect(page.locator('[data-region-id$="::b1"]')).toContainText("Studio Edited Line");
 
       // Add new region + remove SFX region + undo removal
+      await drawStudioSelection(page);
       await page.getByTestId("studio-new-source").fill("追加セリフ");
       await page.getByTestId("studio-new-english").fill("Added Region Text");
       await page.getByTestId("studio-add-region").click();

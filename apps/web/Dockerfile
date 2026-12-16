@@ -20,6 +20,7 @@ RUN pnpm install --frozen-lockfile --filter @manglify/web...
 COPY packages/shared ./packages/shared
 COPY contracts ./contracts
 COPY apps/web/src ./apps/web/src
+COPY apps/web/public ./apps/web/public
 
 RUN pnpm --filter @manglify/shared build && pnpm --filter @manglify/web build
 
@@ -37,6 +38,8 @@ RUN groupadd --gid 10001 manglify \
 
 COPY --from=builder --chown=manglify:manglify /repo/apps/web/.next/standalone ./
 COPY --from=builder --chown=manglify:manglify /repo/apps/web/.next/static ./apps/web/.next/static
+
+COPY --from=builder --chown=manglify:manglify /repo/apps/web/public ./apps/web/public
 
 USER manglify
 

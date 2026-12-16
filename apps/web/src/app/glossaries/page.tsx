@@ -48,7 +48,7 @@ export default function GlossariesPage() {
     });
 
     setStatusMsg(
-      `Saved term "${sourceTerm.trim()} → ${targetTerm.trim()}". Re-translating pages will invalidate translation cache while keeping OCR cached.`,
+      `Saved term "${sourceTerm.trim()} → ${targetTerm.trim()}". Translate the page again to use this term.`,
     );
     setSourceTerm("");
     setTargetTerm("");
@@ -58,19 +58,18 @@ export default function GlossariesPage() {
   };
 
   return (
-    <div className="mx-auto flex max-w-6xl flex-col gap-6 px-4 py-6">
-      <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5">
-        <h1 className="text-xl font-bold text-white">Series Glossaries &amp; Register</h1>
-        <p className="mt-1 text-xs text-slate-300">
-          Manage recurring names, aliases, honorifics, and speaker register preferences per series.
-          Updating a glossary automatically triggers a translation cache MISS while reusing cached
-          OCR.
+    <div className="preferences mx-auto flex max-w-6xl flex-col gap-6 px-4 py-6">
+      <section className="rounded-2xl border border-line bg-sheet p-5">
+        <h1 className="text-xl font-bold text-ink">Series glossaries</h1>
+        <p className="mt-1 text-xs text-secondary">
+          Choose how to translate names and terms for each series. Changes apply the next time you
+          translate.
         </p>
 
         {statusMsg && (
           <div
             data-testid="glossary-status"
-            className="mt-3 rounded border border-emerald-700/70 bg-emerald-950/40 px-3 py-2 text-xs text-emerald-200"
+            className="mt-3 rounded border border-copper/35 bg-wash px-3 py-2 text-xs text-copper"
           >
             {statusMsg}
           </div>
@@ -78,14 +77,14 @@ export default function GlossariesPage() {
 
         {/* Series Selection & Tone */}
         <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
-          <div className="flex flex-col gap-2 rounded-xl border border-slate-800 bg-slate-950/60 p-4 text-xs">
+          <div className="flex flex-col gap-2 rounded-xl border border-line bg-paper p-4 text-xs">
             <label className="flex flex-col gap-1">
-              <span className="font-semibold text-slate-300">Active Series Glossary</span>
+              <span className="font-semibold text-secondary">Current series</span>
               <select
                 data-testid="glossary-series-select"
                 value={activeSeriesId}
                 onChange={(ev) => setActiveSeriesId(ev.target.value)}
-                className="rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5"
+                className="rounded border border-edge bg-sheet px-2.5 py-1.5"
               >
                 {glossaries.map((g) => (
                   <option key={g.seriesId} value={g.seriesId}>
@@ -96,23 +95,21 @@ export default function GlossariesPage() {
             </label>
 
             <label className="flex flex-col gap-1">
-              <span className="font-semibold text-slate-300">
-                Series Tone / Register Preference
-              </span>
+              <span className="font-semibold text-secondary">Tone of voice</span>
               <input
                 data-testid="glossary-tone-input"
                 type="text"
                 value={activeGlossary.tone ?? ""}
                 onChange={(ev) => void updateGlossaryTone(activeGlossary.seriesId, ev.target.value)}
                 placeholder="e.g., natural-manga, formal-historical, keep -san/-senpai"
-                className="rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5"
+                className="rounded border border-edge bg-sheet px-2.5 py-1.5"
               />
             </label>
           </div>
 
           {/* Create Series */}
-          <div className="flex flex-col gap-2 rounded-xl border border-slate-800 bg-slate-950/60 p-4 text-xs">
-            <div className="font-semibold text-slate-200">Create New Series Glossary</div>
+          <div className="flex flex-col gap-2 rounded-xl border border-line bg-paper p-4 text-xs">
+            <div className="font-semibold text-ink">Create New Series Glossary</div>
             <div className="grid grid-cols-2 gap-2">
               <input
                 data-testid="glossary-new-series-id"
@@ -120,7 +117,7 @@ export default function GlossariesPage() {
                 placeholder="Series ID (e.g. blue-blade)"
                 value={newSeriesId}
                 onChange={(ev) => setNewSeriesId(ev.target.value)}
-                className="rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5"
+                className="rounded border border-edge bg-sheet px-2.5 py-1.5"
               />
               <input
                 data-testid="glossary-new-series-title"
@@ -128,7 +125,7 @@ export default function GlossariesPage() {
                 placeholder="Display Title"
                 value={newSeriesTitle}
                 onChange={(ev) => setNewSeriesTitle(ev.target.value)}
-                className="rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5"
+                className="rounded border border-edge bg-sheet px-2.5 py-1.5"
               />
             </div>
             <div className="flex gap-2">
@@ -137,7 +134,7 @@ export default function GlossariesPage() {
                 placeholder="Tone / register"
                 value={newSeriesTone}
                 onChange={(ev) => setNewSeriesTone(ev.target.value)}
-                className="flex-1 rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5"
+                className="flex-1 rounded border border-edge bg-sheet px-2.5 py-1.5"
               />
               <button
                 type="button"
@@ -148,7 +145,7 @@ export default function GlossariesPage() {
                   setNewSeriesId("");
                   setNewSeriesTitle("");
                 }}
-                className="rounded bg-sky-600 px-3 py-1.5 font-semibold text-white hover:bg-sky-500"
+                className="rounded bg-action px-3 py-1.5 font-semibold text-white hover:bg-pressed"
               >
                 Create Series
               </button>
@@ -158,8 +155,8 @@ export default function GlossariesPage() {
       </section>
 
       {/* Add Term Form */}
-      <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5">
-        <h2 className="text-sm font-bold text-white">Add Glossary Term</h2>
+      <section className="rounded-2xl border border-line bg-sheet p-5">
+        <h2 className="text-sm font-bold text-ink">Add a term</h2>
         <form
           onSubmit={(ev) => void handleAddTerm(ev)}
           className="mt-3 grid grid-cols-1 gap-3 text-xs md:grid-cols-2"
@@ -171,7 +168,7 @@ export default function GlossariesPage() {
             placeholder="Source term (e.g. 先輩 or 黒鉄)"
             value={sourceTerm}
             onChange={(ev) => setSourceTerm(ev.target.value)}
-            className="rounded border border-slate-700 bg-slate-950 px-3 py-2 font-mono"
+            className="rounded border border-edge bg-paper px-3 py-2 font-mono"
           />
           <input
             data-testid="glossary-term-target"
@@ -180,7 +177,7 @@ export default function GlossariesPage() {
             placeholder="Approved English target (e.g. Senpai or Kurogane)"
             value={targetTerm}
             onChange={(ev) => setTargetTerm(ev.target.value)}
-            className="rounded border border-slate-700 bg-slate-950 px-3 py-2"
+            className="rounded border border-edge bg-paper px-3 py-2"
           />
           <input
             data-testid="glossary-term-aliases"
@@ -188,7 +185,7 @@ export default function GlossariesPage() {
             placeholder="Comma-separated aliases (e.g. センパイ, せんぱい)"
             value={aliasesDraft}
             onChange={(ev) => setAliasesDraft(ev.target.value)}
-            className="rounded border border-slate-700 bg-slate-950 px-3 py-2"
+            className="rounded border border-edge bg-paper px-3 py-2"
           />
           <input
             data-testid="glossary-term-register"
@@ -196,7 +193,7 @@ export default function GlossariesPage() {
             placeholder="Speaker register (e.g. polite, rough)"
             value={registerDraft}
             onChange={(ev) => setRegisterDraft(ev.target.value)}
-            className="rounded border border-slate-700 bg-slate-950 px-3 py-2"
+            className="rounded border border-edge bg-paper px-3 py-2"
           />
           <input
             data-testid="glossary-term-notes"
@@ -204,13 +201,13 @@ export default function GlossariesPage() {
             placeholder="Localization notes (optional)"
             value={notesDraft}
             onChange={(ev) => setNotesDraft(ev.target.value)}
-            className="rounded border border-slate-700 bg-slate-950 px-3 py-2 md:col-span-2"
+            className="rounded border border-edge bg-paper px-3 py-2 md:col-span-2"
           />
           <div className="md:col-span-2">
             <button
               type="submit"
               data-testid="glossary-add-term"
-              className="rounded-lg bg-emerald-600 px-4 py-2 font-semibold text-white hover:bg-emerald-500"
+              className="rounded-lg bg-action px-4 py-2 font-semibold text-white hover:bg-pressed"
             >
               Add Term to {activeGlossary.seriesId}
             </button>
@@ -219,13 +216,11 @@ export default function GlossariesPage() {
 
         {/* Active Terms Table */}
         <div className="mt-5 flex flex-col gap-2 text-xs">
-          <div className="font-semibold text-slate-200">
-            Active Terms ({activeGlossary.terms.length})
-          </div>
+          <div className="font-semibold text-ink">Active Terms ({activeGlossary.terms.length})</div>
           {activeGlossary.terms.length === 0 ? (
-            <p className="text-slate-400">No terms saved for this series yet.</p>
+            <p className="text-muted">No terms saved for this series yet.</p>
           ) : (
-            <div className="divide-y divide-slate-800 rounded-xl border border-slate-800 bg-slate-950">
+            <div className="divide-y divide-line rounded-xl border border-line bg-paper">
               {activeGlossary.terms.map((term) => (
                 <div
                   key={term.id}
@@ -233,16 +228,14 @@ export default function GlossariesPage() {
                   className="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
                 >
                   <div>
-                    <span className="font-mono font-semibold text-sky-300">{term.source}</span>
-                    <span className="mx-2 text-slate-500">→</span>
-                    <span className="font-semibold text-white">{term.target}</span>
+                    <span className="font-mono font-semibold text-copper">{term.source}</span>
+                    <span className="mx-2 text-muted">→</span>
+                    <span className="font-semibold text-ink">{term.target}</span>
                     {term.aliases.length > 0 && (
-                      <span className="ml-2 text-slate-400">
-                        (aliases: {term.aliases.join(", ")})
-                      </span>
+                      <span className="ml-2 text-muted">(aliases: {term.aliases.join(", ")})</span>
                     )}
                     {(term.register || term.notes) && (
-                      <div className="mt-0.5 text-[11px] text-slate-400">
+                      <div className="mt-0.5 text-[11px] text-muted">
                         {[term.register ? `Register: ${term.register}` : "", term.notes ?? ""]
                           .filter(Boolean)
                           .join(" · ")}
@@ -252,7 +245,7 @@ export default function GlossariesPage() {
                   <button
                     type="button"
                     onClick={() => void deleteGlossaryTerm(activeGlossary.seriesId, term.id)}
-                    className="rounded border border-rose-800 bg-rose-950 px-2 py-1 text-[11px] text-rose-200"
+                    className="rounded border border-danger/35 bg-alert px-2 py-1 text-[11px] text-danger"
                   >
                     Remove
                   </button>
@@ -264,13 +257,12 @@ export default function GlossariesPage() {
       </section>
 
       {/* Review Proposed Names Before Adding */}
-      <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5 text-xs">
+      <section className="rounded-2xl border border-line bg-sheet p-5 text-xs">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-sm font-bold text-white">Review Proposed Names &amp; Terms</h2>
-            <p className="mt-0.5 text-slate-400">
-              Inspect candidate names extracted from loaded pages and review each target before
-              committing to the glossary.
+            <h2 className="text-sm font-bold text-ink">Suggested names and terms</h2>
+            <p className="mt-0.5 text-muted">
+              Check names found on open pages before adding them to this glossary.
             </p>
           </div>
           <button
@@ -281,7 +273,7 @@ export default function GlossariesPage() {
                 setStatusMsg(`Queued ${count} new candidate term(s) for review.`);
               });
             }}
-            className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 font-semibold text-slate-100 hover:bg-slate-700"
+            className="rounded-lg border border-edge bg-surface px-3 py-1.5 font-semibold text-ink hover:bg-raised"
           >
             Propose Terms from Open Pages
           </button>
@@ -289,17 +281,17 @@ export default function GlossariesPage() {
 
         <div className="mt-3 flex flex-col gap-2">
           {activeGlossary.proposedTerms.length === 0 ? (
-            <p className="text-slate-500">No pending term proposals.</p>
+            <p className="text-muted">No pending term proposals.</p>
           ) : (
             activeGlossary.proposedTerms.map((prop) => (
               <div
                 key={prop.id}
                 data-testid={`proposed-term-${prop.id}`}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950 p-3"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-paper p-3"
               >
                 <div className="flex flex-1 flex-wrap items-center gap-2">
-                  <span className="font-mono font-semibold text-amber-300">{prop.source}</span>
-                  <span className="text-slate-500">→</span>
+                  <span className="font-mono font-semibold text-copper">{prop.source}</span>
+                  <span className="text-muted">→</span>
                   <input
                     type="text"
                     aria-label={`Reviewed translation for ${prop.source}`}
@@ -307,7 +299,7 @@ export default function GlossariesPage() {
                     onChange={(ev) =>
                       setProposalTargets((prev) => ({ ...prev, [prop.id]: ev.target.value }))
                     }
-                    className="min-w-[180px] rounded border border-slate-700 bg-slate-900 px-2 py-1"
+                    className="min-w-[180px] rounded border border-edge bg-sheet px-2 py-1"
                   />
                 </div>
                 <div className="flex gap-2">
@@ -321,7 +313,7 @@ export default function GlossariesPage() {
                         proposalTargets[prop.id],
                       )
                     }
-                    className="rounded bg-emerald-600 px-2.5 py-1 font-semibold text-white"
+                    className="rounded bg-action px-2.5 py-1 font-semibold text-white"
                   >
                     Approve
                   </button>
@@ -330,7 +322,7 @@ export default function GlossariesPage() {
                     onClick={() =>
                       void reviewProposedTerm(activeGlossary.seriesId, prop.id, "reject")
                     }
-                    className="rounded border border-slate-700 bg-slate-800 px-2.5 py-1 text-slate-300"
+                    className="rounded border border-edge bg-surface px-2.5 py-1 text-secondary"
                   >
                     Reject
                   </button>

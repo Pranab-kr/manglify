@@ -1,0 +1,63 @@
+@keyframes reveal {
+  from {
+    opacity: 0;
+    translate: 0 5px;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :is(button:not([data-region-id], [data-handle]), .primary, .secondary, .icon-button) {
+    transition:
+      background-color 0.16s,
+      border-color 0.16s,
+      color 0.16s,
+      box-shadow 0.18s,
+      filter 0.16s,
+      transform 0.14s;
+  }
+  :is(
+    .primary,
+    .secondary,
+    .icon-button,
+    button.bg-action,
+    button.bg-pressed,
+    .manglify-drawer button
+  ):enabled:active,
+  :is(a, label):is(.primary, .secondary):active {
+    transform: translateY(1px) scale(0.986);
+    filter: brightness(0.95);
+  }
+  .icon-button svg {
+    animation: turn-icon 0.24s ease-out;
+  }
+  .preferences > section,
+  .preferences details[open] > :not(summary),
+  .popup > section,
+  .popup [role="status"],
+  .preferences [role="status"],
+  .manglify-drawer {
+    animation: reveal 0.19s ease-out;
+  }
+}
+@keyframes turn-icon {
+  from {
+    transform: rotate(-24deg) scale(0.8);
+    opacity: 0.55;
+  }
+}
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  :is(
+    .primary,
+    .secondary,
+    .icon-button,
+    button.bg-action,
+    button.bg-pressed,
+    .manglify-drawer button
+  ):hover:not(:active, :disabled) {
+    transform: translateY(-1px);
+  }
+}

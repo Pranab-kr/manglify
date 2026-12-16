@@ -145,6 +145,11 @@ export function mergePageRegionsWithEdits(params: {
 
     combined.set(reg.id, {
       ...reg,
+      // A patch was generated for the old lettering and must never erase art
+      // outside the area the user just chose.
+      ...(edit?.textBox && (reg.transientPatch || reg.hadTransientPatch)
+        ? { transientPatch: undefined, hadTransientPatch: false, patchExpired: false }
+        : {}),
       textBox: nextTextBox,
       ...(nextInnerBox !== undefined ? { innerBox: nextInnerBox } : {}),
       sourceText: nextSourceText,

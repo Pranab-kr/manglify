@@ -1,11 +1,13 @@
 @import "@fontsource/comic-neue/400.css";
 @import "@fontsource/comic-neue/700.css";
 @import "tailwindcss";
+@import "../../../packages/shared/ui/palette.css";
+@import "../../../packages/shared/ui/motion.css";
 
 :host {
   all: initial;
   font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  color: #f8fafc;
+  color: var(--ink);
 }
 
 .manglify-shadow-mount {
@@ -15,7 +17,7 @@
   font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   font-size: 13px;
   line-height: 1.4;
-  color: #f8fafc;
+  color: var(--ink);
 }
 
 .manglify-overlay-bubble {
@@ -32,13 +34,13 @@
 }
 
 .manglify-overlay-bubble[data-mode="caption"] {
-  background: rgba(15, 23, 42, 0.92);
-  border: 1px solid rgba(56, 189, 248, 0.75);
+  background: rgba(29, 25, 22, 0.92);
+  border: 1px solid var(--edge);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
 }
 
 .manglify-overlay-bubble[data-selected="true"] {
-  outline: 2px solid #38bdf8;
+  outline: 2px solid var(--copper);
   outline-offset: 1px;
 }
 
@@ -59,7 +61,32 @@
   position: fixed;
   pointer-events: auto;
   z-index: 15;
-  border: 2px dashed #38bdf8;
-  background: rgba(56, 189, 248, 0.16);
+  border: 2px dashed var(--copper);
+  background: rgba(178, 85, 44, 0.16);
   box-sizing: border-box;
+}
+
+.manglify-drawer {
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+  scrollbar-color: var(--edge) transparent;
+}
+.manglify-drawer > * {
+  flex-shrink: 0;
+}
+.manglify-drawer :is(button, select, input) {
+  min-height: 32px;
+  min-width: 0;
+}
+.manglify-drawer button:hover {
+  filter: brightness(1.06);
+}
+.manglify-drawer :focus-visible {
+  outline: 2px solid var(--copper);
+  outline-offset: 1px;
+}
+.manglify-fab {
+  display: grid;
+  place-items: center;
 }

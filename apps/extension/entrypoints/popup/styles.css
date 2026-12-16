@@ -1,1 +1,36 @@
 @import "tailwindcss";
+@import "../../../../packages/shared/ui/controls.css";
+
+.popup {
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.popup h1 {
+  font: bold 25px var(--serif);
+  letter-spacing: -0.05em;
+}
+.popup section {
+  border-radius: 12px;
+  padding: 13px;
+  gap: 9px;
+  box-shadow: var(--lift);
+}
+.popup button {
+  min-height: 34px;
+  border-radius: 9px;
+}
+.popup .primary {
+  min-height: 44px;
+  font-size: 15px;
+}
+.popup .brand-icon {
+  width: 32px;
+  height: 32px;
+}
+.popup code {
+  font-family: inherit;
+}
+.popup label span {
+  white-space: normal;
+}

@@ -10,6 +10,7 @@ import type {
   SanitizedExtensionSettingsSnapshot,
   SanitizedJobMetadata,
 } from "../../src/protocol.js";
+import { ThemeButton } from "../../src/ThemeButton.js";
 
 interface ActiveTabInfo {
   tabId: number;
@@ -191,20 +192,21 @@ export const PopupApp: React.FC = () => {
   }
 
   if (loading) {
-    return <div className="w-[340px] p-4 text-xs text-slate-300">Loading Manglify…</div>;
+    return <div className="w-[340px] p-4 text-xs text-secondary">Loading Manglify…</div>;
   }
 
   return (
-    <div className="w-[360px] max-w-full p-4 flex flex-col gap-3 text-xs text-slate-100">
-      <header className="flex items-center justify-between border-b border-slate-800 pb-2.5">
+    <div className="popup w-[374px] max-w-full p-4 flex flex-col gap-3 text-ink">
+      <header className="flex items-center justify-between border-b border-line pb-2.5">
         <div className="flex items-center gap-2">
-          <h1 className="text-base font-bold tracking-tight text-sky-400">Manglify</h1>
+          <span className="brand-icon" />
+          <h1>Manglify</h1>
           <span
             data-testid="popup-activation-badge"
             className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
               activeTab?.session
-                ? "bg-emerald-950 text-emerald-300 border border-emerald-700"
-                : "bg-slate-800 text-slate-300 border border-slate-700"
+                ? "bg-wash text-copper border border-copper/35"
+                : "bg-surface text-secondary border border-edge"
             }`}
           >
             {activeTab?.session ? "Active" : "Ready"}
@@ -216,26 +218,27 @@ export const PopupApp: React.FC = () => {
           onClick={() => {
             void browser.runtime.openOptionsPage();
           }}
-          className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs font-semibold hover:bg-slate-700"
+          className="secondary ml-auto mr-2 px-3 text-xs"
         >
           Settings
         </button>
+        <ThemeButton />
       </header>
 
       {/* Setup prompt if OCR or AI is not yet configured */}
       {setupNeeded && (
-        <section className="rounded-lg border border-amber-700 bg-amber-950/50 p-2.5 flex items-center justify-between gap-2">
-          <span className="text-[11px] text-amber-200">
-            Finish connecting your OCR scanner &amp; AI translator first.
+        <section className="rounded-lg border border-copper/35 bg-wash p-2.5 flex items-center justify-between gap-2">
+          <span className="text-xs text-copper">
+            Connect your scanner and translator in Settings.
           </span>
           <button
             type="button"
             onClick={() => {
               void browser.runtime.openOptionsPage();
             }}
-            className="shrink-0 rounded bg-amber-500 px-2 py-1 text-[11px] font-bold text-slate-950 hover:bg-amber-400"
+            className="shrink-0 rounded bg-action px-2 py-1 text-xs font-bold text-white hover:bg-pressed"
           >
-            Setup
+            Set up
           </button>
         </section>
       )}
@@ -244,11 +247,11 @@ export const PopupApp: React.FC = () => {
       {blockedCdnOrigin && (
         <section
           data-testid="popup-cdn-banner"
-          className="rounded-lg border border-sky-600 bg-sky-950/60 p-2.5 flex flex-col gap-2"
+          className="rounded-lg border border-copper/35 bg-wash p-2.5 flex flex-col gap-2"
         >
-          <div className="text-[11px] text-sky-100">
+          <div className="text-xs text-copper">
             This site loads manga images from{" "}
-            <code className="font-mono text-sky-300">{blockedCdnOrigin}</code>. Allow access once to
+            <code className="font-mono text-copper">{blockedCdnOrigin}</code>. Allow access once to
             translate them.
           </div>
           <button
@@ -257,7 +260,7 @@ export const PopupApp: React.FC = () => {
             onClick={() => {
               void handleAllowBlockedCdn();
             }}
-            className="rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-500"
+            className="rounded-lg bg-action px-3 py-1.5 text-xs font-semibold text-white hover:bg-pressed"
           >
             Allow Images &amp; Translate
           </button>
@@ -268,9 +271,9 @@ export const PopupApp: React.FC = () => {
       {interruptedJobs.length > 0 && (
         <section
           data-testid="popup-interrupted-banner"
-          className="rounded-lg border border-amber-700 bg-amber-950/60 p-2.5 flex flex-col gap-1.5"
+          className="rounded-lg border border-copper/35 bg-wash p-2.5 flex flex-col gap-1.5"
         >
-          <div className="font-semibold text-amber-200">Previous translation was paused</div>
+          <div className="font-semibold text-copper">Previous translation was paused</div>
           <button
             type="button"
             data-testid="popup-retry-interrupted"
@@ -278,13 +281,18 @@ export const PopupApp: React.FC = () => {
               const firstJob = interruptedJobs[0];
               if (firstJob) void handleRetryInterrupted(firstJob.jobId);
             }}
-            className="self-start rounded bg-amber-600 px-2.5 py-1 text-xs font-semibold text-slate-950 hover:bg-amber-500"
+            className="self-start rounded bg-action px-2.5 py-1 text-xs font-semibold text-white hover:bg-pressed"
           >
             Resume Translation
           </button>
         </section>
       )}
 
+      {!activeTab && (
+        <p className="text-secondary">
+          Open a manga site in a regular browser tab to translate it.
+        </p>
+      )}
       {/* Primary Action */}
       <div className="flex flex-col gap-2">
         <button
@@ -294,9 +302,21 @@ export const PopupApp: React.FC = () => {
           onClick={() => {
             void handleActivate("chapter", true);
           }}
-          className="w-full rounded-lg bg-sky-600 px-3 py-2.5 text-sm font-bold text-white hover:bg-sky-500 disabled:opacity-50"
+          className="primary w-full disabled:opacity-50"
         >
-          Translate Chapter
+          <svg
+            aria-hidden="true"
+            width="19"
+            height="19"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.8"
+            strokeLinecap="round"
+          >
+            <path d="M3 5h12M9 2v3M13 5Q11 14 3 17M5 9q2 4 6 6m1 6 5-12 5 12m-8-4h6" />
+          </svg>
+          Translate chapter
         </button>
 
         <div className="grid grid-cols-2 gap-2">
@@ -307,9 +327,9 @@ export const PopupApp: React.FC = () => {
             onClick={() => {
               void handleActivate("page", false, true);
             }}
-            className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 font-semibold hover:bg-slate-700 disabled:opacity-50"
+            className="rounded-lg border border-edge bg-surface px-2.5 py-1.5 font-semibold hover:bg-raised disabled:opacity-50"
           >
-            Edit Bubbles
+            Edit bubbles
           </button>
           <button
             type="button"
@@ -321,22 +341,26 @@ export const PopupApp: React.FC = () => {
                 () => refreshState(),
               );
             }}
-            className="rounded-lg border border-rose-800 bg-rose-950/70 px-2.5 py-1.5 font-semibold text-rose-200 hover:bg-rose-900 disabled:opacity-50"
+            className="rounded-lg border border-danger/35 bg-alert px-2.5 py-1.5 font-semibold text-danger hover:bg-alert disabled:opacity-50"
           >
             Stop
           </button>
         </div>
       </div>
 
-      {/* Connected Services */}
-      <section className="rounded-lg border border-slate-800 bg-slate-900 p-2.5 flex flex-col gap-1.5">
-        <div className="flex items-center justify-between text-[11px] text-slate-400">
-          <span className="font-semibold text-slate-200">Connected Services</span>
+      {/* Translation access */}
+      <section className="rounded-lg border border-line bg-sheet p-2.5 flex flex-col gap-1.5">
+        <div className="flex items-center justify-between text-xs text-muted">
+          <span className="font-semibold text-ink">Translation access</span>
           <span>
-            Mode: <strong className="text-slate-200">{snapshot?.network}</strong>
+            {snapshot?.network === "local-only"
+              ? "Local only"
+              : snapshot?.network === "online"
+                ? "Online"
+                : "Paired"}
           </span>
         </div>
-        <label className="flex items-center gap-2 cursor-pointer text-[11px]">
+        <label className="flex items-center gap-2 cursor-pointer text-xs">
           <input
             type="checkbox"
             data-testid="popup-consent-worker"
@@ -350,15 +374,15 @@ export const PopupApp: React.FC = () => {
             }}
           />
           <span className="truncate">
-            OCR: <code className="text-sky-300">{snapshot?.worker.origin || "not set"}</code>
+            Scanner · <code className="text-copper">{snapshot?.worker.origin || "not set"}</code>
           </span>
         </label>
         {isChromeBuiltin ? (
-          <div className="flex items-center justify-between text-[11px] text-emerald-300">
+          <div className="flex items-center justify-between text-xs text-copper">
             <span>Translator: Chrome Built-in (Free · On-device)</span>
           </div>
         ) : (
-          <label className="flex items-center gap-2 cursor-pointer text-[11px]">
+          <label className="flex items-center gap-2 cursor-pointer text-xs">
             <input
               type="checkbox"
               data-testid="popup-consent-provider"
@@ -389,7 +413,8 @@ export const PopupApp: React.FC = () => {
               }}
             />
             <span className="truncate">
-              AI: <code className="text-sky-300">{primaryProvider?.origin || "not set"}</code>
+              Translator ·{" "}
+              <code className="text-copper">{primaryProvider?.origin || "not set"}</code>
             </span>
           </label>
         )}
@@ -397,11 +422,11 @@ export const PopupApp: React.FC = () => {
 
       {/* Site Auto-Translate & Revoke */}
       {activeTab && (
-        <section className="rounded-lg border border-slate-800 bg-slate-900 p-2.5 flex items-center justify-between gap-2">
-          <div className="min-w-0 text-[11px] text-slate-300">
-            <div className="truncate font-mono text-slate-200">{activeTab.origin}</div>
-            <div className="text-slate-400">
-              Auto-activate: {sitePref?.autoActivateOptIn ? "On" : "Off"}
+        <section className="rounded-lg border border-line bg-sheet p-2.5 flex items-center justify-between gap-2">
+          <div className="min-w-0 text-xs text-secondary">
+            <div className="font-medium text-ink">{activeTab.origin}</div>
+            <div className="text-muted">
+              Auto-translate: {sitePref?.autoActivateOptIn ? "On" : "Off"}
             </div>
           </div>
           <div className="flex shrink-0 gap-1.5">
@@ -412,7 +437,7 @@ export const PopupApp: React.FC = () => {
                 onClick={() => {
                   void handleSitePermission(true);
                 }}
-                className="rounded border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] font-semibold hover:bg-slate-700"
+                className="rounded border border-edge bg-surface px-2 py-1 text-xs font-semibold hover:bg-raised"
               >
                 Allow Site
               </button>
@@ -423,7 +448,7 @@ export const PopupApp: React.FC = () => {
               onClick={() => {
                 void handleSitePermission(false);
               }}
-              className="rounded border border-rose-800 bg-rose-950/70 px-2 py-1 text-[11px] font-semibold text-rose-200 hover:bg-rose-900"
+              className="rounded border border-danger/35 bg-alert px-2 py-1 text-xs font-semibold text-danger hover:bg-alert"
             >
               Revoke
             </button>
@@ -432,14 +457,14 @@ export const PopupApp: React.FC = () => {
       )}
 
       {activeTabJobs.length > 0 && (
-        <div className="text-[11px] text-slate-400">
-          Status: <span className="text-slate-200">{activeTabJobs[0]?.status}</span> (
+        <div className="text-xs text-muted">
+          Status: <span className="text-ink">{activeTabJobs[0]?.status}</span> (
           {activeTabJobs[0]?.completedRegions}/{activeTabJobs[0]?.totalRegions} bubbles)
         </div>
       )}
 
       {statusMessage && (
-        <div role="status" className="text-[11px] text-sky-300">
+        <div role="status" className="text-xs text-copper">
           {statusMessage}
         </div>
       )}

@@ -301,11 +301,12 @@ export default function SettingsPage() {
   }, [pageOrigin, providerUrlDraft, workerUrlDraft]);
 
   return (
-    <div className="mx-auto flex max-w-4xl flex-col gap-5 px-4 py-6">
+    <div className="preferences mx-auto flex max-w-4xl flex-col gap-5 px-4 py-6">
       <div className="flex flex-col gap-1">
-        <h1 className="text-xl font-bold text-white">Settings</h1>
-        <p className="text-xs text-slate-400">
-          Connect your AI translator and local OCR scanner. Your API keys stay on this device.
+        <h1 className="text-xl font-bold text-ink">Settings</h1>
+        <p className="text-xs text-muted">
+          Connect your translator and text scanner. Keys stay in memory unless you choose to save
+          them.
         </p>
       </div>
 
@@ -314,10 +315,10 @@ export default function SettingsPage() {
           data-testid="settings-status"
           className={`rounded-xl border px-4 py-2.5 text-xs font-medium ${
             statusKind === "ok"
-              ? "border-emerald-700/80 bg-emerald-950/50 text-emerald-200"
+              ? "border-copper/35 bg-wash text-copper"
               : statusKind === "error"
-                ? "border-rose-700/80 bg-rose-950/50 text-rose-200"
-                : "border-sky-700/70 bg-sky-950/40 text-sky-200"
+                ? "border-danger/35 bg-alert text-danger"
+                : "border-copper/35 bg-wash text-copper"
           }`}
         >
           {statusMsg}
@@ -327,10 +328,10 @@ export default function SettingsPage() {
       {(diagnosis || mixedContentHint?.blockedByMixedContent) && (
         <div
           data-testid="settings-mixed-content-advice"
-          className="rounded-xl border border-amber-700 bg-amber-950/40 p-3.5 text-xs text-amber-100"
+          className="rounded-xl border border-copper/35 bg-wash p-3.5 text-xs text-copper"
         >
           <div className="font-bold">{(diagnosis ?? mixedContentHint)?.summary}</div>
-          <ul className="mt-1.5 list-disc space-y-1 pl-5 text-amber-200">
+          <ul className="mt-1.5 list-disc space-y-1 pl-5 text-copper">
             {(diagnosis ?? mixedContentHint)?.actions.map((act) => (
               <li key={act}>{act}</li>
             ))}
@@ -339,11 +340,11 @@ export default function SettingsPage() {
       )}
 
       {/* 1. AI Translator (Quick Setup) */}
-      <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5 text-xs">
+      <section className="rounded-2xl border border-line bg-sheet p-5 text-xs">
         <div className="flex items-center justify-between gap-2">
           <div>
-            <h2 className="text-sm font-bold text-white">1. AI Translator</h2>
-            <p className="mt-0.5 text-slate-400">
+            <h2 className="text-sm font-bold text-ink">1. AI Translator</h2>
+            <p className="mt-0.5 text-muted">
               Translates the detected manga dialogue into natural English.
             </p>
           </div>
@@ -351,8 +352,8 @@ export default function SettingsPage() {
             data-testid="settings-key-status"
             className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
               hasProviderCredential(selectedProviderId)
-                ? "bg-emerald-950 text-emerald-300"
-                : "bg-slate-800 text-slate-400"
+                ? "bg-wash text-copper"
+                : "bg-surface text-muted"
             }`}
           >
             API Key: {hasProviderCredential(selectedProviderId) ? "Saved" : "Not set"}
@@ -361,12 +362,12 @@ export default function SettingsPage() {
 
         <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
           <label className="flex flex-col gap-1">
-            <span className="font-medium text-slate-300">Provider</span>
+            <span className="font-medium text-secondary">Provider</span>
             <select
               data-testid="settings-provider-preset"
               value={selectedProviderId}
               onChange={(ev) => setSelectedProviderId(ev.target.value)}
-              className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+              className="rounded-lg border border-edge bg-paper px-3 py-2 text-ink"
             >
               {PROVIDER_PRESETS.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -377,7 +378,7 @@ export default function SettingsPage() {
           </label>
 
           <label className="flex flex-col gap-1">
-            <span className="font-medium text-slate-300">API URL</span>
+            <span className="font-medium text-secondary">API URL</span>
             <input
               data-testid="settings-provider-url"
               type="url"
@@ -386,12 +387,12 @@ export default function SettingsPage() {
               onChange={(ev) => {
                 setProviderUrlDraft(ev.target.value);
               }}
-              className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-slate-100"
+              className="rounded-lg border border-edge bg-paper px-3 py-2 font-mono text-ink"
             />
           </label>
 
           <label className="flex flex-col gap-1">
-            <span className="font-medium text-slate-300">Model</span>
+            <span className="font-medium text-secondary">Model</span>
             <div className="flex gap-2">
               <input
                 data-testid="settings-provider-model"
@@ -399,14 +400,14 @@ export default function SettingsPage() {
                 placeholder="gpt-4.1-mini"
                 value={providerModelDraft}
                 onChange={(ev) => setProviderModelDraft(ev.target.value)}
-                className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-slate-100"
+                className="min-w-0 flex-1 rounded-lg border border-edge bg-paper px-3 py-2 font-mono text-ink"
               />
               <button
                 type="button"
                 data-testid="settings-fetch-models"
                 disabled={busyProvider}
                 onClick={() => void handleFetchModels()}
-                className="shrink-0 rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 font-semibold text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+                className="shrink-0 rounded-lg border border-edge bg-surface px-3 py-2 font-semibold text-ink hover:bg-raised disabled:opacity-50"
               >
                 Load Models
               </button>
@@ -414,9 +415,9 @@ export default function SettingsPage() {
           </label>
 
           <label className="flex flex-col gap-1">
-            <span className="font-medium text-slate-300">
+            <span className="font-medium text-secondary">
               API Key{" "}
-              <span className="font-normal text-slate-500">
+              <span className="font-normal text-muted">
                 {inferRouteFromBaseUrl(providerUrlDraft) === "loopback"
                   ? "(optional for local AI)"
                   : ""}
@@ -432,19 +433,19 @@ export default function SettingsPage() {
               }
               value={providerKeyDraft}
               onChange={(ev) => setProviderKeyDraft(ev.target.value)}
-              className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+              className="rounded-lg border border-edge bg-paper px-3 py-2 text-ink"
             />
           </label>
         </div>
 
         {discoveredModels.length > 0 && (
           <div className="mt-3 flex items-center gap-2">
-            <span className="text-slate-400">Pick a model:</span>
+            <span className="text-muted">Pick a model:</span>
             <select
               data-testid="settings-discovered-models"
               value={providerModelDraft}
               onChange={(ev) => setProviderModelDraft(ev.target.value)}
-              className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100"
+              className="rounded-lg border border-edge bg-paper px-2.5 py-1.5 text-ink"
             >
               {discoveredModels.map((m) => (
                 <option key={m} value={m}>
@@ -455,7 +456,7 @@ export default function SettingsPage() {
           </div>
         )}
 
-        <div className="mt-4 flex flex-col gap-2 text-slate-300">
+        <div className="mt-4 flex flex-col gap-2 text-secondary">
           <label className="flex cursor-pointer items-center gap-2">
             <input
               type="checkbox"
@@ -491,7 +492,7 @@ export default function SettingsPage() {
             />
             <span>
               Allow sending extracted dialogue text to{" "}
-              <code className="text-sky-300">
+              <code className="text-copper">
                 {"error" in urlPreview ? providerUrlDraft : urlPreview.origin}
               </code>
             </span>
@@ -504,7 +505,7 @@ export default function SettingsPage() {
             data-testid="settings-send-probe"
             disabled={busyProvider}
             onClick={() => void handleSaveAndTestProvider()}
-            className="rounded-lg bg-sky-600 px-4 py-2 font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+            className="rounded-lg bg-action px-4 py-2 font-semibold text-white hover:bg-pressed disabled:opacity-50"
           >
             {busyProvider ? "Testing…" : "Save & Test Connection"}
           </button>
@@ -517,7 +518,7 @@ export default function SettingsPage() {
                 if (ok) showNotice("AI translator settings saved.", "ok");
               });
             }}
-            className="rounded-lg border border-slate-700 bg-slate-800 px-4 py-2 font-semibold text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+            className="rounded-lg border border-edge bg-surface px-4 py-2 font-semibold text-ink hover:bg-raised disabled:opacity-50"
           >
             Save
           </button>
@@ -525,11 +526,11 @@ export default function SettingsPage() {
       </section>
 
       {/* 2. Text Scanner (Local OCR) */}
-      <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5 text-xs">
+      <section className="rounded-2xl border border-line bg-sheet p-5 text-xs">
         <div className="flex items-center justify-between gap-2">
           <div>
-            <h2 className="text-sm font-bold text-white">2. Local Text Scanner (OCR)</h2>
-            <p className="mt-0.5 text-slate-400">
+            <h2 className="text-sm font-bold text-ink">2. Local Text Scanner (OCR)</h2>
+            <p className="mt-0.5 text-muted">
               Automatically finds speech bubbles and reads Japanese, Korean, and Chinese text on
               your PC.
             </p>
@@ -537,7 +538,7 @@ export default function SettingsPage() {
           {workerHealthOk !== null && (
             <span
               className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                workerHealthOk ? "bg-emerald-950 text-emerald-300" : "bg-rose-950 text-rose-300"
+                workerHealthOk ? "bg-wash text-copper" : "bg-alert text-danger"
               }`}
             >
               {workerHealthOk ? "Connected" : "Offline"}
@@ -547,7 +548,7 @@ export default function SettingsPage() {
 
         <div className="mt-4 flex flex-wrap items-end gap-2">
           <label className="flex min-w-[240px] flex-1 flex-col gap-1">
-            <span className="font-medium text-slate-300">OCR Service URL</span>
+            <span className="font-medium text-secondary">OCR Service URL</span>
             <input
               data-testid="settings-worker-url"
               type="url"
@@ -555,7 +556,7 @@ export default function SettingsPage() {
               onChange={(ev) => {
                 setWorkerUrlDraft(ev.target.value);
               }}
-              className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-slate-100"
+              className="rounded-lg border border-edge bg-paper px-3 py-2 font-mono text-ink"
             />
           </label>
           <button
@@ -563,13 +564,13 @@ export default function SettingsPage() {
             data-testid="settings-test-worker"
             disabled={busyWorker}
             onClick={() => void handleSaveAndCheckWorker()}
-            className="rounded-lg bg-emerald-600 px-4 py-2 font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+            className="rounded-lg bg-action px-4 py-2 font-semibold text-white hover:bg-pressed disabled:opacity-50"
           >
             {busyWorker ? "Checking…" : "Save & Check"}
           </button>
         </div>
 
-        <label className="mt-3 flex cursor-pointer items-center gap-2 text-slate-300">
+        <label className="mt-3 flex cursor-pointer items-center gap-2 text-secondary">
           <input
             type="checkbox"
             data-testid="settings-worker-consent"
@@ -585,7 +586,7 @@ export default function SettingsPage() {
         </label>
 
         {workerHealthMsg && (
-          <div data-testid="settings-worker-health" className="mt-2 font-mono text-slate-300">
+          <div data-testid="settings-worker-health" className="mt-2 font-mono text-secondary">
             {workerHealthMsg}
           </div>
         )}
@@ -594,19 +595,19 @@ export default function SettingsPage() {
       {/* Collapsible Advanced Settings */}
       <details
         data-testid="settings-advanced"
-        className="rounded-2xl border border-slate-800 bg-slate-900/60 p-5 text-xs"
+        className="rounded-2xl border border-line bg-sheet p-5 text-xs"
       >
         <summary
           data-testid="settings-advanced-toggle"
-          className="cursor-pointer select-none text-sm font-bold text-slate-200 hover:text-white"
+          className="cursor-pointer select-none text-sm font-bold text-ink hover:text-ink"
         >
-          Advanced Settings (Network Policy, Prompt, Sound Effects, Backup)
+          Advanced settings · Network, prompts, sound effects and backups
         </summary>
 
         <div className="mt-4 flex flex-col gap-5">
           {/* Network Mode */}
           <div>
-            <h3 className="font-semibold text-white">Network Access</h3>
+            <h3 className="font-semibold text-ink">Network Access</h3>
             <div className="mt-2 grid grid-cols-1 gap-2.5 md:grid-cols-2">
               {(
                 [
@@ -624,21 +625,21 @@ export default function SettingsPage() {
                   }}
                   className={`rounded-xl border p-3 text-left transition ${
                     settings.network === mode
-                      ? "border-sky-500 bg-sky-950/40 text-white"
-                      : "border-slate-800 bg-slate-950/60 text-slate-300 hover:border-slate-700"
+                      ? "border-copper bg-wash text-ink"
+                      : "border-line bg-paper text-secondary hover:border-edge"
                   }`}
                 >
                   <div className="font-bold">{title}</div>
-                  <div className="mt-0.5 text-[11px] text-slate-400">{desc}</div>
+                  <div className="mt-0.5 text-[11px] text-muted">{desc}</div>
                 </button>
               ))}
             </div>
           </div>
 
           {/* Sound Effects & Quality */}
-          <div className="grid grid-cols-1 gap-3 border-t border-slate-800 pt-4 md:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3 border-t border-line pt-4 md:grid-cols-2">
             <label className="flex flex-col gap-1">
-              <span className="font-medium text-slate-300">Default Sound Effects (SFX)</span>
+              <span className="font-medium text-secondary">Default Sound Effects (SFX)</span>
               <select
                 data-testid="settings-sfx-preference"
                 value={settings.sfxPreference}
@@ -646,7 +647,7 @@ export default function SettingsPage() {
                   const pref = ev.target.value as SfxPreference;
                   void updateSfxPreference(pref);
                 }}
-                className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-slate-100"
+                className="rounded-lg border border-edge bg-paper px-3 py-1.5 text-ink"
               >
                 <option value="preserve">Keep original art (default)</option>
                 <option value="caption">Show caption</option>
@@ -655,12 +656,12 @@ export default function SettingsPage() {
             </label>
 
             <label className="flex flex-col gap-1">
-              <span className="font-medium text-slate-300">Translation Style</span>
+              <span className="font-medium text-secondary">Translation Style</span>
               <select
                 data-testid="settings-quality-preset"
                 value={settings.quality}
                 onChange={(ev) => void updateQualityPreset(ev.target.value as QualityPresetName)}
-                className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-slate-100"
+                className="rounded-lg border border-edge bg-paper px-3 py-1.5 text-ink"
               >
                 {Object.values(QUALITY_PRESETS).map((q) => (
                   <option key={q.name} value={q.name}>
@@ -672,14 +673,14 @@ export default function SettingsPage() {
           </div>
 
           {/* Technical Provider Options */}
-          <div className="grid grid-cols-1 gap-3 border-t border-slate-800 pt-4 md:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3 border-t border-line pt-4 md:grid-cols-2">
             <label className="flex flex-col gap-1">
-              <span className="text-slate-300">AI Mode / JSON</span>
+              <span className="text-secondary">AI Mode / JSON</span>
               <div className="grid grid-cols-2 gap-2">
                 <select
                   value={providerModeDraft}
                   onChange={(ev) => setProviderModeDraft(ev.target.value as "text" | "vision")}
-                  className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-slate-100"
+                  className="rounded-lg border border-edge bg-paper px-2 py-1.5 text-ink"
                 >
                   <option value="text">Text</option>
                   <option value="vision">Vision</option>
@@ -689,7 +690,7 @@ export default function SettingsPage() {
                   onChange={(ev) =>
                     setProviderJsonModeDraft(ev.target.value as "off" | "auto" | "required")
                   }
-                  className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-slate-100"
+                  className="rounded-lg border border-edge bg-paper px-2 py-1.5 text-ink"
                 >
                   <option value="auto">Auto JSON</option>
                   <option value="required">Strict JSON</option>
@@ -717,7 +718,7 @@ export default function SettingsPage() {
                     );
                 });
               }}
-              className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 font-semibold text-slate-200 hover:bg-slate-700"
+              className="rounded-lg border border-edge bg-surface px-3 py-1.5 font-semibold text-ink hover:bg-raised"
             >
               Inspect Test Request
             </button>
@@ -726,22 +727,22 @@ export default function SettingsPage() {
           {testPreview && (
             <div
               data-testid="settings-probe-preview"
-              className="rounded-xl border border-slate-800 bg-slate-950 p-3 font-mono text-[11px]"
+              className="rounded-xl border border-line bg-paper p-3 font-mono text-[11px]"
             >
               <div>
                 Endpoint: {testPreview.endpointUrl} · Model: {testPreview.model} · Status:{" "}
                 {testPreview.capabilities.text}
               </div>
-              <pre className="mt-1 max-h-40 overflow-auto text-slate-300">
+              <pre className="mt-1 max-h-40 overflow-auto text-secondary">
                 {JSON.stringify(testPreview.preview.payload, null, 2)}
               </pre>
             </div>
           )}
 
           {/* Backup Provider & Custom Prompt */}
-          <div className="grid grid-cols-1 gap-3 border-t border-slate-800 pt-4">
+          <div className="grid grid-cols-1 gap-3 border-t border-line pt-4">
             <label className="flex flex-col gap-1">
-              <span className="font-medium text-slate-300">Backup AI Provider (optional)</span>
+              <span className="font-medium text-secondary">Backup AI Provider (optional)</span>
               <select
                 value={fallbackIdDraft}
                 onChange={(ev) => {
@@ -749,7 +750,7 @@ export default function SettingsPage() {
                   setFallbackIdDraft(next);
                   if (!next) void setFallbackProviderId(undefined);
                 }}
-                className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-slate-100"
+                className="rounded-lg border border-edge bg-paper px-3 py-1.5 text-ink"
               >
                 <option value="">None</option>
                 {PROVIDER_PRESETS.filter((p) => p.id !== selectedProviderId).map((p) => (
@@ -761,8 +762,8 @@ export default function SettingsPage() {
             </label>
 
             {fallbackIdDraft && (
-              <div className="rounded-lg border border-amber-700/70 bg-amber-950/30 p-3">
-                <label className="flex items-start gap-2 text-amber-100">
+              <div className="rounded-lg border border-copper/35 bg-wash p-3">
+                <label className="flex items-start gap-2 text-copper">
                   <input
                     type="checkbox"
                     checked={fallbackAck}
@@ -805,7 +806,7 @@ export default function SettingsPage() {
                       );
                       showNotice(`Backup AI enabled (${fallbackIdDraft}).`, "ok");
                     }}
-                    className="rounded bg-amber-600 px-2.5 py-1 font-semibold text-slate-950"
+                    className="rounded bg-action px-2.5 py-1 font-semibold text-white"
                   >
                     Enable Backup
                   </button>
@@ -814,20 +815,20 @@ export default function SettingsPage() {
             )}
 
             <label className="flex flex-col gap-1">
-              <span className="font-medium text-slate-300">Translation Instructions (Prompt)</span>
+              <span className="font-medium text-secondary">Translation Instructions (Prompt)</span>
               <textarea
                 data-testid="settings-prompt-input"
                 rows={2}
                 value={promptDraft}
                 onChange={(ev) => setPromptDraft(ev.target.value)}
                 onBlur={() => void updatePrompt(promptDraft)}
-                className="rounded-lg border border-slate-700 bg-slate-950 p-2 text-xs text-slate-100"
+                className="rounded-lg border border-edge bg-paper p-2 text-xs text-ink"
               />
             </label>
           </div>
 
           {/* Cache & Settings Transfer */}
-          <div className="border-t border-slate-800 pt-4">
+          <div className="border-t border-line pt-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <label className="flex cursor-pointer items-center gap-2">
                 <input
@@ -838,17 +839,15 @@ export default function SettingsPage() {
                 />
                 <span>Save translations locally so revisited pages load instantly</span>
               </label>
-              <span data-testid="settings-cache-stats" className="text-slate-400">
+              <span data-testid="settings-cache-stats" className="text-muted">
                 Cached: {cacheStats.ocrCount} scans · {cacheStats.translationCount} translations ·{" "}
                 {cacheStats.editCount} edits ({Math.round(cacheStats.cacheBytes / 1024)} KiB)
               </span>
             </div>
 
             <div className="mt-4">
-              <h3 className="font-semibold text-white">
-                Export / Import Settings &amp; Glossaries
-              </h3>
-              <p className="mt-1 text-slate-400">
+              <h3 className="font-semibold text-ink">Export / Import Settings &amp; Glossaries</h3>
+              <p className="mt-1 text-muted">
                 Exports your settings and {glossaries.length} glossary/glossaries without API keys
                 or permissions. Imported permissions always start turned off until you approve them.
               </p>
@@ -862,7 +861,7 @@ export default function SettingsPage() {
                     setExportedJson(json);
                     showNotice("Exported settings without API keys or permissions.", "ok");
                   }}
-                  className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 font-semibold"
+                  className="rounded-lg border border-edge bg-surface px-3 py-1.5 font-semibold"
                 >
                   Export Settings
                 </button>
@@ -879,7 +878,7 @@ export default function SettingsPage() {
                       setImportError(err instanceof Error ? err.message : "Invalid settings JSON.");
                     }
                   }}
-                  className="rounded-lg bg-sky-600 px-3 py-1.5 font-semibold text-white"
+                  className="rounded-lg bg-action px-3 py-1.5 font-semibold text-white"
                 >
                   Review Import
                 </button>
@@ -891,7 +890,7 @@ export default function SettingsPage() {
                   readOnly
                   rows={5}
                   value={exportedJson}
-                  className="mt-3 w-full rounded-lg border border-slate-800 bg-slate-950 p-2 font-mono text-[11px]"
+                  className="mt-3 w-full rounded-lg border border-line bg-paper p-2 font-mono text-[11px]"
                 />
               )}
 
@@ -901,13 +900,13 @@ export default function SettingsPage() {
                 placeholder="Paste exported Manglify settings JSON here..."
                 value={importDraft}
                 onChange={(ev) => setImportDraft(ev.target.value)}
-                className="mt-3 w-full rounded-lg border border-slate-800 bg-slate-950 p-2 font-mono text-[11px]"
+                className="mt-3 w-full rounded-lg border border-line bg-paper p-2 font-mono text-[11px]"
               />
 
               {importError && (
                 <div
                   data-testid="settings-import-error"
-                  className="mt-2 rounded border border-rose-700 bg-rose-950/50 p-2 text-rose-200"
+                  className="mt-2 rounded border border-danger/35 bg-alert p-2 text-danger"
                 >
                   {importError}
                 </div>
@@ -916,16 +915,16 @@ export default function SettingsPage() {
               {pendingReview && (
                 <div
                   data-testid="settings-import-review-panel"
-                  className="mt-3 rounded-xl border border-amber-700 bg-amber-950/30 p-4"
+                  className="mt-3 rounded-xl border border-copper/35 bg-wash p-4"
                 >
-                  <h4 className="font-bold text-amber-200">Review Import Before Applying</h4>
-                  <p className="mt-1 text-slate-300">
+                  <h4 className="font-bold text-copper">Review Import Before Applying</h4>
+                  <p className="mt-1 text-secondary">
                     Network: <strong>{pendingReview.review.network}</strong> · Glossaries:{" "}
                     <strong>{pendingReview.review.glossaryCount}</strong> (
                     {pendingReview.review.totalGlossaryTerms} terms) · Consents reset:{" "}
                     <strong>Yes (fresh approval required)</strong>
                   </p>
-                  <ul className="mt-2 space-y-1 font-mono text-[11px] text-slate-200">
+                  <ul className="mt-2 space-y-1 font-mono text-[11px] text-ink">
                     {pendingReview.review.destinations.map((d) => (
                       <li key={`${d.role}-${d.id}`}>
                         [{d.role}] {d.origin}
@@ -934,7 +933,7 @@ export default function SettingsPage() {
                     ))}
                   </ul>
                   {pendingReview.review.warnings.length > 0 && (
-                    <ul className="mt-2 list-disc pl-4 text-amber-200">
+                    <ul className="mt-2 list-disc pl-4 text-copper">
                       {pendingReview.review.warnings.map((w) => (
                         <li key={w}>{w}</li>
                       ))}
@@ -954,14 +953,14 @@ export default function SettingsPage() {
                           );
                         });
                       }}
-                      className="rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white"
+                      className="rounded-lg bg-action px-3 py-1.5 font-semibold text-white"
                     >
                       Apply Import
                     </button>
                     <button
                       type="button"
                       onClick={() => setPendingReview(null)}
-                      className="rounded-lg border border-slate-700 px-3 py-1.5"
+                      className="rounded-lg border border-edge px-3 py-1.5"
                     >
                       Cancel
                     </button>

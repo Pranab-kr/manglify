@@ -1,0 +1,192 @@
+@import "./palette.css";
+@import "./motion.css";
+
+@theme inline {
+  --color-paper: var(--paper);
+  --color-sheet: var(--sheet);
+  --color-surface: var(--stone);
+  --color-raised: var(--hover);
+  --color-ink: var(--ink);
+  --color-secondary: var(--secondary);
+  --color-muted: var(--muted);
+  --color-line: var(--line);
+  --color-edge: var(--edge);
+  --color-copper: var(--copper);
+  --color-wash: var(--wash);
+  --color-action: var(--action);
+  --color-pressed: var(--action-hover);
+  --color-danger: var(--danger);
+  --color-alert: var(--danger-wash);
+}
+
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  accent-color: var(--action);
+}
+
+::selection {
+  background: var(--wash);
+  color: var(--ink);
+}
+button,
+summary,
+select {
+  cursor: pointer;
+}
+button:disabled {
+  cursor: not-allowed;
+}
+@media (prefers-reduced-motion: no-preference) {
+  a,
+  select,
+  input,
+  textarea,
+  label:has(> input.sr-only) {
+    transition:
+      color 0.16s,
+      border-color 0.16s,
+      background-color 0.16s,
+      box-shadow 0.16s;
+  }
+}
+.primary,
+.secondary,
+.icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  min-height: 42px;
+  padding: 0 17px;
+  border-radius: 10px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.primary {
+  color: white;
+}
+.primary,
+button.bg-action,
+button.bg-pressed,
+label.bg-action {
+  background: var(--button-face);
+  border: 1px solid var(--button-border);
+  box-shadow: var(--button-shadow);
+  text-shadow: 0 1px 1px #64210066;
+}
+:is(.primary, button.bg-action, button.bg-pressed, label.bg-action):hover:not(:disabled, :active) {
+  filter: brightness(1.05);
+  box-shadow:
+    var(--button-shadow),
+    0 5px 15px -5px #ad492344;
+}
+.secondary,
+.icon-button {
+  color: var(--ink);
+  background: linear-gradient(var(--sheet), color-mix(in srgb, var(--sheet), var(--stone) 55%));
+  border: 1px solid var(--line);
+  box-shadow: var(--lift);
+}
+.icon-button {
+  width: 36px;
+  min-height: 36px;
+  padding: 0;
+  flex: none;
+}
+.secondary:hover,
+.icon-button:hover {
+  background: var(--stone);
+  border-color: var(--edge);
+}
+.brand-icon {
+  display: inline-block;
+  width: 36px;
+  height: 36px;
+  flex: none;
+  background: url("/icon/48.png") center / contain no-repeat;
+}
+.preferences {
+  overflow-wrap: anywhere;
+}
+.preferences > section,
+.preferences > details {
+  box-shadow: var(--lift);
+}
+.preferences h1,
+.preferences h2 {
+  font-family: var(--serif);
+  font-size: 36px;
+  line-height: 1.18;
+  letter-spacing: -0.035em;
+  font-weight: 600;
+}
+.preferences h2 {
+  font-size: 23px;
+  letter-spacing: -0.022em;
+}
+.preferences h1 + p {
+  margin-top: 6px;
+  font-size: 14px;
+}
+.preferences .text-xs,
+.tools .text-xs,
+.tools.text-xs {
+  font-size: 13px;
+  line-height: 1.5;
+}
+.preferences :is(input:not([type="checkbox"], [type="radio"]), select, textarea) {
+  min-width: 0;
+  max-width: 100%;
+  font-size: 14px;
+  background: var(--paper);
+  padding: 9px 11px;
+  border-radius: 8px;
+}
+.preferences button:not(.icon-button),
+.tools button:not([data-region-id]),
+.tools select {
+  min-height: 34px;
+  border-radius: 8px;
+}
+.preferences :is(label, .flex, .grid) > * {
+  min-width: 0;
+}
+.preferences input[type="checkbox"],
+.popup input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+.preferences :is(input, select, textarea):focus {
+  border-color: var(--copper);
+}
+.preferences :is(pre, code) {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 640px) {
+  .preferences > section,
+  .preferences > details {
+    padding: 16px;
+  }
+  .preferences h1 {
+    font-size: 29px;
+  }
+  .preferences h2 {
+    font-size: 21px;
+  }
+  .preferences .flex:not(label):not(.flex-col) {
+    flex-wrap: wrap;
+  }
+}
+
+:focus-visible,
+label:has(> input.sr-only:focus-visible) {
+  outline: 2px solid var(--copper);
+  outline-offset: 3px;
+}

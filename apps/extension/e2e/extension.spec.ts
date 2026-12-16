@@ -356,6 +356,7 @@ test.describe("Manglify built Chrome MV3 extension E2E", () => {
       const optionsPage = await context.newPage();
       optionsPage.on("pageerror", (err) => console.error("[OPTIONS PAGEERROR]", err));
       await optionsPage.goto(`chrome-extension://${extensionId}/options.html`);
+      await optionsPage.getByRole("button", { name: "Use dark theme" }).click({ timeout: 4000 });
       await optionsPage.getByTestId("options-worker-url").fill(`http://127.0.0.1:${apiPort}`);
       await optionsPage.getByTestId("options-worker-consent").check();
       await optionsPage.getByTestId("options-test-worker").click();
@@ -399,6 +400,13 @@ test.describe("Manglify built Chrome MV3 extension E2E", () => {
       );
 
       await popupPage.goto(`chrome-extension://${extensionId}/popup.html?tabId=${targetTabId}`);
+      await expect(popupPage.locator("html")).toHaveCSS("color-scheme", "dark");
+      await expect(popupPage.getByTestId("popup-translate-page")).toHaveCSS(
+        "background-image",
+        /linear-gradient/,
+      );
+      await popupPage.getByRole("button", { name: "Use light theme" }).click();
+      await expect(optionsPage.locator("html")).toHaveCSS("color-scheme", "light");
       await popupPage.getByTestId("popup-translate-page").click();
       await expect(popupPage.getByTestId("popup-activation-badge")).toContainText("Active");
 
@@ -408,6 +416,20 @@ test.describe("Manglify built Chrome MV3 extension E2E", () => {
       await expect(bubbleLoc).toContainText(/Japanese line\s*translated/);
       await expect(bubbleLoc).toHaveCSS("pointer-events", "none");
       await expect(bubbleLoc).toHaveCSS("position", "absolute");
+      const drawer = readerPage.getByTestId("manglify-drawer");
+      await expect(drawer).toHaveCSS("background-color", "rgb(255, 253, 249)");
+      await optionsPage.bringToFront();
+      await optionsPage.getByRole("button", { name: "Use dark theme" }).click();
+      await expect(optionsPage.locator("html")).toHaveCSS("color-scheme", "dark");
+      await readerPage.bringToFront();
+      await expect(drawer).toHaveCSS("background-color", "rgb(33, 31, 28)");
+      await expect(drawer.getByTestId("translate-btn")).toHaveCSS(
+        "background-image",
+        /linear-gradient/,
+      );
+      await readerPage.emulateMedia({ reducedMotion: "reduce" });
+      await expect(drawer).toHaveCSS("animation-name", "none");
+      await readerPage.emulateMedia({ reducedMotion: "no-preference" });
       expect(ocrCalls).toBe(callsBeforePages.ocr + 1);
       expect(llmCalls).toBe(callsBeforePages.llm + 1);
 
