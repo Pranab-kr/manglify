@@ -181,6 +181,13 @@ export class BackgroundOrchestrator {
   private readonly contextManager = new ChapterContextManager();
   private readonly cooldownTracker = createProviderCooldownTracker();
   private readonly translationBatcher = new CrossPanelTranslationBatcher();
+  private readonly maxConcurrentOcr = 2;
+  private ocrInFlight = 0;
+  private readonly ocrWaiters: Array<{
+    priority: "visible" | "background";
+    grant: () => void;
+    reject: (err: unknown) => void;
+  }> = [];
   private persistedJobs: SanitizedJobMetadata[] = [];
   private jobCounter = 1;
   private captureCounter = 1;
@@ -246,6 +253,72 @@ export class BackgroundOrchestrator {
       if (modified) {
         await this.savePersistedJobs();
       }
+    }
+  }
+
+  private acquireOcrSlot(
+    priority: "visible" | "background",
+    signal?: AbortSignal,
+  ): Promise<() => void> {
+    if (signal?.aborted) {
+      return Promise.reject(new ProviderPolicyError("aborted", "OCR request aborted in queue."));
+    }
+    const createRelease = (): (() => void) => {
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        this.ocrInFlight = Math.max(0, this.ocrInFlight - 1);
+        this.pumpOcrWaiters();
+      };
+    };
+
+    if (this.ocrInFlight < this.maxConcurrentOcr) {
+      this.ocrInFlight += 1;
+      return Promise.resolve(createRelease());
+    }
+
+    return new Promise<() => void>((resolve, reject) => {
+      const waiter = {
+        priority,
+        grant: () => {
+          signal?.removeEventListener("abort", onAbort);
+          resolve(createRelease());
+        },
+        reject: (err: unknown) => {
+          signal?.removeEventListener("abort", onAbort);
+          reject(err);
+        },
+      };
+      const onAbort = (): void => {
+        const idx = this.ocrWaiters.indexOf(waiter);
+        if (idx >= 0) {
+          this.ocrWaiters.splice(idx, 1);
+        }
+        reject(new ProviderPolicyError("aborted", "OCR request aborted in queue."));
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+
+      if (priority === "visible") {
+        // Place visible panel ahead of background prefetches while preserving FIFO among visible panels
+        const firstBgIdx = this.ocrWaiters.findIndex((w) => w.priority !== "visible");
+        if (firstBgIdx >= 0) {
+          this.ocrWaiters.splice(firstBgIdx, 0, waiter);
+        } else {
+          this.ocrWaiters.push(waiter);
+        }
+      } else {
+        this.ocrWaiters.push(waiter);
+      }
+    });
+  }
+
+  private pumpOcrWaiters(): void {
+    while (this.ocrInFlight < this.maxConcurrentOcr && this.ocrWaiters.length > 0) {
+      const next = this.ocrWaiters.shift();
+      if (!next) break;
+      this.ocrInFlight += 1;
+      next.grant();
     }
   }
 
@@ -1006,13 +1079,28 @@ export class BackgroundOrchestrator {
         activeForSession += 1;
       }
     }
+    const ocrPriority: "visible" | "background" =
+      params.priority ?? (params.scope === "chapter" ? "background" : "visible");
+    const gatedFetch: FetchLike = async (input, init) => {
+      const urlStr = typeof input === "string" ? input : input.toString();
+      if (urlStr.includes("/api/v1/ocr")) {
+        const release = await this.acquireOcrSlot(ocrPriority, init?.signal ?? controller.signal);
+        try {
+          return await routingFetch(input, init);
+        } finally {
+          release();
+        }
+      }
+      return await routingFetch(input, init);
+    };
+
     const batchCoalesceMs =
       params.priority === "visible"
         ? activeForSession > 1
           ? 120
           : 0
         : params.scope === "chapter" && ((regImages?.size ?? 0) >= 2 || activeForSession > 1)
-          ? 600
+          ? 800
           : activeForSession > 1
             ? 150
             : 0;
@@ -1032,7 +1120,7 @@ export class BackgroundOrchestrator {
       providers: effectiveProviders,
       providerContext: effectiveProviderContext,
       cache: this.cacheStore,
-      fetchImpl: routingFetch,
+      fetchImpl: gatedFetch,
       translateRequestDispatcher: isChromeBuiltin
         ? async (req, _tr, _provs, _ctx, sig): Promise<RouterTranslationResult> => {
             if (sig?.aborted) {

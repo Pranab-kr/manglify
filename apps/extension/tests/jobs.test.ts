@@ -1425,4 +1425,162 @@ describe("Extension job lifecycle, restart recovery, and paired PC routing", () 
     expect(r2.responses[0]?.lines[0]?.text).toBe("EN:둘");
     expect(r3.responses[0]?.lines[0]?.text).toBe("EN:셋");
   });
+
+  it("caps concurrent OCR worker requests to <=2 when 6 chapter panels run simultaneously (zero HTTP 429 queue_full)", async () => {
+    let currentOcrInFlight = 0;
+    let peakOcrInFlight = 0;
+    let totalOcrCalls = 0;
+    let total429s = 0;
+
+    const mockFetch = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      if (url.includes("/api/v1/ocr")) {
+        totalOcrCalls += 1;
+        currentOcrInFlight += 1;
+        peakOcrInFlight = Math.max(peakOcrInFlight, currentOcrInFlight);
+        // Simulate real worker's max_concurrent=1 + max_queue=2 (3 total limit)
+        if (currentOcrInFlight > 3) {
+          currentOcrInFlight -= 1;
+          total429s += 1;
+          return new Response(
+            JSON.stringify({
+              version: 1,
+              code: "queue_full",
+              message: "Worker queue is full.",
+              retryable: true,
+            }),
+            { status: 429, headers: { "content-type": "application/json" } },
+          );
+        }
+        await new Promise((r) => setTimeout(r, 25));
+        currentOcrInFlight -= 1;
+        return new Response(
+          JSON.stringify({
+            version: 1,
+            width: 800,
+            height: 1200,
+            pipelineVersion: "2.3.0",
+            detectedLanguage: "ko",
+            bubbles: [
+              {
+                id: "b1",
+                textBox: { x: 0.2, y: 0.2, width: 0.3, height: 0.2 },
+                innerBox: { x: 0.2, y: 0.2, width: 0.3, height: 0.2 },
+                kind: "speech",
+                vertical: false,
+                sourceText: `대사 ${totalOcrCalls}`,
+                confidence: 0.96,
+                fillHex: "#FFFFFF",
+              },
+            ],
+            patches: [],
+            timingMs: 25,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        messages?: Array<{ role: string; content: string }>;
+      };
+      const userMsg = body.messages?.find((m) => m.role === "user")?.content ?? "";
+      const payloadMatch = /\{[\s\S]*"lines"[\s\S]*\}/.exec(userMsg);
+      const parsed = JSON.parse(payloadMatch?.[0] ?? "{}") as {
+        lines?: Array<{ id: string; text: string }>;
+      };
+      return new Response(
+        JSON.stringify({
+          id: "chat-cap-ocr",
+          model: "qwen2.5:7b",
+          choices: [
+            {
+              index: 0,
+              message: {
+                role: "assistant",
+                content: JSON.stringify({
+                  lines: (parsed.lines ?? []).map((l) => ({ id: l.id, text: `EN:${l.text}` })),
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+
+    await registry.setWorkerConfig({
+      baseUrl: "http://127.0.0.1:8000",
+      route: "loopback",
+      pipelineVersion: "2.3.0",
+      options: { sourceLang: "ko", readingDirection: "vertical-strip", cleaning: "solid" },
+      consentGranted: true,
+    });
+    await registry.setProviderConfig({
+      id: "ollama",
+      revision: 1,
+      baseUrl: "http://127.0.0.1:11434/v1",
+      model: "qwen2.5:7b",
+      route: "loopback",
+      mode: "text",
+      jsonMode: "auto",
+      timeoutMs: 10_000,
+      maxConcurrency: 2,
+    });
+    await registry.setProviderConsent("ollama", { allowVision: false, revoked: false });
+    await registry.updateTranslationSettings({ primaryProviderId: "ollama" });
+
+    const orchestrator = new BackgroundOrchestrator({
+      browserApi,
+      registry,
+      cacheStore,
+      fetchImpl: mockFetch,
+    });
+    await orchestrator.init();
+    const session = await orchestrator.activateTab(1, {
+      origin: "https://manga.example",
+      activatedBy: "action",
+    });
+
+    const panelIds = ["p-1", "p-2", "p-3", "p-4", "p-5", "p-6"];
+    orchestrator.registerImages(
+      1,
+      0,
+      session.generation,
+      panelIds.map((id, i) => ({
+        id,
+        url: `https://manga.example/ch/${id}.png`,
+        origin: "https://manga.example",
+        sameOrigin: true,
+        width: 800,
+        height: 1200,
+        naturalWidth: 800,
+        naturalHeight: 1200,
+        rect: { x: 0, y: i * 1200, width: 800, height: 1200 },
+        sourceKind: "img" as const,
+      })),
+    );
+
+    const results = await Promise.all(
+      panelIds.map((id, idx) =>
+        orchestrator.startTranslationJob({
+          tabId: 1,
+          frameId: 0,
+          generation: session.generation,
+          scope: "chapter",
+          imageId: id,
+          priority: idx === 0 ? "visible" : "background",
+          localPixels: {
+            bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47, idx + 1, idx + 2, idx + 3, idx + 4]),
+            mimeType: "image/png",
+            width: 800,
+            height: 1200,
+          },
+        }),
+      ),
+    );
+
+    expect(peakOcrInFlight).toBeLessThanOrEqual(2);
+    expect(total429s).toBe(0);
+    expect(results.every((r) => r.status === "completed")).toBe(true);
+  });
 });

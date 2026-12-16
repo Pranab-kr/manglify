@@ -387,6 +387,39 @@ export async function checkWorkerHealth(
   }
 }
 
+const MAX_OCR_QUEUE_RETRIES = 3;
+
+async function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    throw new ProviderPolicyError("aborted", "OCR request aborted while waiting to retry.");
+  }
+  if (ms <= 0) {
+    return;
+  }
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      reject(new ProviderPolicyError("aborted", "OCR request aborted while waiting to retry."));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function parseOcrRetryDelayMs(response: Response, attempt: number): number {
+  const raw = response.headers.get("retry-after");
+  if (raw) {
+    const trimmed = raw.trim();
+    if (/^\d+$/.test(trimmed)) {
+      return Math.min(5_000, Math.max(0, Number(trimmed) * 1000));
+    }
+  }
+  return Math.min(3_000, 350 * 2 ** attempt);
+}
+
 export async function requestWorkerOcr(
   imageBytes: Uint8Array,
   mimeType: "image/png" | "image/jpeg" | "image/webp",
@@ -411,34 +444,49 @@ export async function requestWorkerOcr(
     const bodyCopy = new Uint8Array(imageBytes.byteLength);
     bodyCopy.set(imageBytes);
 
-    const response = await fetchFn(ocrUrl, {
-      method: "POST",
-      headers: buildWorkerHeaders(worker.authToken, mimeType),
-      body: bodyCopy,
-      redirect: "error",
-      signal: reqSignal,
-    });
+    for (let attempt = 0; attempt <= MAX_OCR_QUEUE_RETRIES; attempt += 1) {
+      const response = await fetchFn(ocrUrl, {
+        method: "POST",
+        headers: buildWorkerHeaders(worker.authToken, mimeType),
+        body: bodyCopy,
+        redirect: "error",
+        signal: reqSignal,
+      });
 
-    if (!response.ok) {
-      let code = "internal_error";
-      let retryable = response.status === 429 || response.status >= 500;
-      try {
-        const errPayload = parseWorkerError(await response.json());
-        code = errPayload.code;
-        retryable = errPayload.retryable;
-      } catch {
-        // Fallback when body isn't structured WorkerErrorResponse
+      if (response.status === 429 && attempt < MAX_OCR_QUEUE_RETRIES) {
+        const delayMs = parseOcrRetryDelayMs(response, attempt);
+        await sleepWithAbort(delayMs, reqSignal);
+        continue;
       }
-      throw new WorkerRequestError(
-        response.status,
-        code,
-        retryable,
-        `OCR worker failed with HTTP ${response.status} (${code}).`,
-      );
+
+      if (!response.ok) {
+        let code = "internal_error";
+        let retryable = response.status === 429 || response.status >= 500;
+        try {
+          const errPayload = parseWorkerError(await response.json());
+          code = errPayload.code;
+          retryable = errPayload.retryable;
+        } catch {
+          // Fallback when body isn't structured WorkerErrorResponse
+        }
+        throw new WorkerRequestError(
+          response.status,
+          code,
+          retryable,
+          `OCR worker failed with HTTP ${response.status} (${code}).`,
+        );
+      }
+
+      const json = (await response.json()) as unknown;
+      return parseOcrPage(json);
     }
 
-    const json = (await response.json()) as unknown;
-    return parseOcrPage(json);
+    throw new WorkerRequestError(
+      429,
+      "queue_full",
+      true,
+      "OCR worker failed with HTTP 429 (queue_full).",
+    );
   } catch (err) {
     if (signal?.aborted) {
       throw new ProviderPolicyError("aborted", "OCR request aborted.");

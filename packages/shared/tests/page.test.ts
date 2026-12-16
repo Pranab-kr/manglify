@@ -626,4 +626,38 @@ describe("Page pipeline orchestration (translateSource)", () => {
       expect(region.status).toBe("untranslated");
     }
   });
+
+  it("retries transient OCR worker HTTP 429 (queue_full) responses with backoff before failing", async () => {
+    let ocrAttempts = 0;
+    const fakeFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes("/api/v1/ocr")) {
+        ocrAttempts += 1;
+        if (ocrAttempts <= 2) {
+          return new Response(
+            JSON.stringify({
+              version: 1,
+              code: "queue_full",
+              message: "Worker queue is full.",
+              retryable: true,
+            }),
+            { status: 429, headers: { "content-type": "application/json", "retry-after": "0" } },
+          );
+        }
+        return jsonResponse(makeOcrPage([makeBubble("b1", "안녕", 0.3, 0.2)]));
+      }
+      if (url.includes("/v1/chat/completions")) {
+        return chatLinesResponse([{ id: "page-429::b1", text: "Hi there" }]);
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    };
+
+    const res = await translateSource(
+      makeSource({ sourceId: "page-429" }),
+      makeSettings(fakeFetch),
+    );
+    expect(res.status).toBe("completed");
+    expect(ocrAttempts).toBe(3);
+    expect(res.regions[0]?.translatedText).toBe("Hi there");
+  });
 });
