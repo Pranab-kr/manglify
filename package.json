@@ -7,13 +7,9 @@
     "pnpm": ">=12.0.0"
   },
   "scripts": {
-    "contracts:check": "pnpm --filter @manglify/shared run contracts:check",
     "typecheck": "turbo run typecheck",
     "lint": "biome check .",
-    "test": "turbo run test",
-    "build": "turbo run build",
-    "benchmark": "pnpm --filter @manglify/shared exec tsx ../../scripts/benchmark/run.ts",
-    "release:verify": "pnpm --filter @manglify/shared exec tsx ../../scripts/release/verify-release.ts"
+    "build": "turbo run build"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.11",

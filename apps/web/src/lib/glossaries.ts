@@ -1,9 +1,5 @@
 import type { SeriesGlossary, SeriesGlossaryTerm } from "@manglify/shared/contracts";
-import {
-  extractLocalNameSuggestions,
-  type PageRegionResult,
-  requestModelAssistedNameSuggestions,
-} from "@manglify/shared/pipeline";
+import { extractLocalNameSuggestions, type PageRegionResult } from "@manglify/shared/pipeline";
 import type { ProposedGlossaryTerm, WebGlossary, WebGlossaryTerm } from "./web-db";
 
 export function createDefaultWebGlossary(
@@ -147,46 +143,4 @@ export function proposeTermsFromRegions(
     });
   }
   return proposals;
-}
-
-export async function proposeModelAssistedTerms(params: {
-  regions: readonly PageRegionResult[];
-  glossary: WebGlossary;
-  explicitModelConsent: boolean;
-  isLocalOnlySession: boolean;
-  isRemoteModel?: boolean;
-  invokeModel: (signal?: AbortSignal) => Promise<
-    readonly {
-      source: string;
-      suggestedTarget: string;
-      reason?: string | undefined;
-    }[]
-  >;
-  signal?: AbortSignal;
-}): Promise<{ ok: boolean; reason?: string | undefined; proposals: ProposedGlossaryTerm[] }> {
-  const sharedGlossary = toSharedSeriesGlossary(params.glossary);
-  const res = await requestModelAssistedNameSuggestions({
-    lines: params.regions.map((r) => ({
-      sourceText: r.effectiveSourceText,
-      translatedText: r.translatedText,
-    })),
-    existingGlossary: sharedGlossary,
-    explicitModelConsent: params.explicitModelConsent,
-    isLocalOnlySession: params.isLocalOnlySession,
-    isRemoteModel: params.isRemoteModel,
-    invokeModel: params.invokeModel,
-    signal: params.signal,
-  });
-  return {
-    ok: res.ok,
-    reason: res.reason,
-    proposals: res.suggestions.map((sug) => ({
-      id: sug.id,
-      source: sug.source,
-      target: sug.suggestedTarget,
-      sourcePageId: params.regions[0]?.sourceId ?? "",
-      notes: sug.reason,
-      status: "pending",
-    })),
-  };
 }

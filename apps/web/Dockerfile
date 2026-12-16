@@ -11,14 +11,12 @@ WORKDIR /repo
 
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json turbo.json ./
 COPY packages/shared/package.json packages/shared/tsconfig.json ./packages/shared/
-COPY apps/demo/package.json ./apps/demo/
 COPY apps/extension/package.json ./apps/extension/
 COPY apps/web/package.json apps/web/tsconfig.json apps/web/next.config.ts apps/web/postcss.config.mjs ./apps/web/
 
 RUN pnpm install --frozen-lockfile --filter @manglify/web...
 
 COPY packages/shared ./packages/shared
-COPY contracts ./contracts
 COPY apps/web/src ./apps/web/src
 COPY apps/web/public ./apps/web/public
 

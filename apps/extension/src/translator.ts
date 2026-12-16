@@ -88,17 +88,6 @@ const SAMPLE_LINES: Record<ChromeSupportedSourceLang, string> = {
 
 const cachedInstances = new Map<string, ChromeTranslatorInstance>();
 
-export function clearChromeTranslatorCache(): void {
-  for (const inst of cachedInstances.values()) {
-    try {
-      inst.destroy?.();
-    } catch {
-      // Ignore cleanup errors
-    }
-  }
-  cachedInstances.clear();
-}
-
 export function getChromeTranslatorApi(
   override?: ChromeTranslatorStatic | null,
 ): ChromeTranslatorStatic | null {
@@ -115,10 +104,6 @@ export function getChromeTranslatorApi(
     return maybeApi as ChromeTranslatorStatic;
   }
   return null;
-}
-
-export function isChromeTranslatorSupported(override?: ChromeTranslatorStatic | null): boolean {
-  return getChromeTranslatorApi(override) !== null;
 }
 
 export function inferChromeSourceLanguage(

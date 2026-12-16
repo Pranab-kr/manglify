@@ -6,7 +6,7 @@ This is a design specification. Publish a user-facing policy after checking the 
 | --- | --- | --- |
 | Local reading | No archive upload. Opening a website still contacts that website. | Files, object URLs and decoded pages remain in session memory. Release them on close. |
 | OCR mode | Chosen pixels and processing options go to the selected worker. | Release worker buffers after success, cancellation or failure. Disable image storage, temporary uploads and request-body logs. |
-| Text translation | Selected dialogue, matching glossary entries, instructions and bounded previous context go to the chosen endpoint. | Cache only [approved records](API_CONTRACTS.md) on the device when enabled. |
+| Text translation | Selected dialogue, matching glossary entries, instructions and bounded previous context go to the chosen endpoint. | Cache only approved OCR/translation records on the device when enabled. |
 | Direct vision | Selected pixels and instructions go to the named vision endpoint after separate consent. | No persistent page, crop, mask or cleaned patch. External providers have their own handling policies. |
 | Export | The user chooses a destination for a rendered image, archive or settings file. | Export is an intentional user action. Omit keys, custom headers, history and consent grants from settings. |
 

@@ -2,7 +2,7 @@
 
 Read Japanese manga, Korean manhwa and Chinese manhua in English. Manglify puts translations inside speech bubbles. Compare the original, adjust the lettering and export your own copy.
 
-[Quick start](#quick-start) · [Translation](#set-up-translation) · [Chrome extension](#chrome-extension) · [Troubleshooting](#troubleshooting) · [Tests](#run-the-tests)
+[Quick start](#quick-start) · [Translation](#set-up-translation) · [Chrome extension](#chrome-extension) · [Troubleshooting](#troubleshooting)
 
 | What you want to do | Where to start | What you need |
 | --- | --- | --- |
@@ -24,8 +24,6 @@ pnpm --filter @manglify/web dev
 ```
 
 Open [Manglify](http://127.0.0.1:3000) and keep the terminal running. Click **Choose files** or **Open folder**, then **Open in Reader**.
-
-**Try it without an API key.** Pick a [Japanese page](experiments/feasibility/fixtures/images/ja_page.png), [Korean strip](experiments/feasibility/fixtures/images/ko_strip.png), [Simplified Chinese page](experiments/feasibility/fixtures/images/zhs_page.png) or [Traditional Chinese page](experiments/feasibility/fixtures/images/zht_page.png) from `experiments/feasibility/fixtures/images`.
 
 - **Files** · PNG, JPG, WebP, AVIF, folders and CBZ/ZIP archives. Extract CBR/RAR first.
 - **Layouts** · Choose **Single**, **Spread** for right-to-left pairs, or **Strip** for continuous scrolling.
@@ -109,15 +107,4 @@ Keep **Local only** enabled to use services on this computer. Enter keys in Sett
 | The extension can’t see images | Some sites host images on another domain. Review the domain in the popup before choosing **Allow Images & Translate**. |
 | A long page reads in the wrong order | Choose **Strip** and set **Options → Order** to **Vertical Strip**. |
 
-## Run the tests
-
-Run `pnpm test` for unit tests. The browser tests below use synthetic pages and simulated translation services.
-
-```sh
-pnpm --filter @manglify/web exec playwright install chromium
-pnpm build
-pnpm --filter @manglify/web test:e2e
-pnpm --filter @manglify/extension test:e2e
-```
-
-For more detail, see [self-hosting](docs/SELF_HOSTING.md), [privacy](docs/PRIVACY.md), [testing](docs/TESTING.md) and the [roadmap](PLAN.md).
+For more detail, see [self-hosting](docs/SELF_HOSTING.md) and [privacy](docs/PRIVACY.md).

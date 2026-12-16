@@ -1,4 +1,4 @@
-"""Strict Pydantic v2 schemas matching contracts/v1/*.schema.json."""
+"""Strict Pydantic v2 schemas for the Manglify OCR worker HTTP API."""
 
 from __future__ import annotations
 
@@ -27,7 +27,6 @@ _BASE64_RE = re.compile(r"^[A-Za-z0-9+/]+={0,2}$")
 _HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 
 SourceLanguage = Literal["auto", "ja", "ko", "zh"]
-TargetLanguage = Literal["en"]
 ReadingDirection = Literal["rtl", "ltr", "vertical-strip"]
 CleaningMode = Literal["none", "solid", "inpaint"]
 BubbleKind = Literal["speech", "caption", "sfx", "unknown"]
@@ -44,13 +43,11 @@ WorkerErrorCode = Literal[
     "model_unavailable",
     "internal_error",
 ]
-TranslationFailureCode = Literal["missing", "invalid", "refused", "unavailable"]
 
 StrictUnitFloat = Annotated[float, Field(ge=0.0, le=1.0, allow_inf_nan=False)]
 StrictPositiveUnitFloat = Annotated[float, Field(gt=0.0, le=1.0, allow_inf_nan=False)]
 StrictPositiveInt = Annotated[int, Field(ge=1, le=MAX_SAFE_INT)]
 StrictNonNegInt = Annotated[int, Field(ge=0, le=MAX_SAFE_INT)]
-StrictPositiveFloat = Annotated[float, Field(gt=0.0, allow_inf_nan=False)]
 StrictNonNegFloat = Annotated[float, Field(ge=0.0, allow_inf_nan=False)]
 HexColor = Annotated[str, Field(pattern=_HEX_COLOR_RE)]
 NonEmptyStr = Annotated[str, Field(min_length=1)]
@@ -187,7 +184,7 @@ class TemporaryPatch(_StrictContractModel):
 
 
 class OcrPage(_StrictContractModel):
-    """Worker OCR response payload matching contracts/v1/ocr-page.schema.json."""
+    """Worker OCR response payload."""
 
     version: Literal[1]
     width: StrictPositiveInt
@@ -233,7 +230,7 @@ class WorkerLimits(_StrictContractModel):
 
 
 class WorkerHealthResponse(_StrictContractModel):
-    """Worker health response matching contracts/v1/worker-health.schema.json."""
+    """Worker health response payload."""
 
     version: Literal[1]
     device: NonEmptyStr
@@ -251,7 +248,7 @@ class WorkerHealthResponse(_StrictContractModel):
 
 
 class WorkerErrorResponse(_StrictContractModel):
-    """Sanitized worker error payload matching contracts/v1/worker-error.schema.json."""
+    """Sanitized worker error payload."""
 
     version: Literal[1]
     code: WorkerErrorCode
@@ -263,243 +260,3 @@ class WorkerErrorResponse(_StrictContractModel):
         if isinstance(value, bool):
             raise ValueError("version must be integer 1, not bool")
         return value
-
-
-class Line(_StrictContractModel):
-    """Ordered dialogue entry."""
-
-    id: NonEmptyStr
-    text: str
-
-
-class SeriesGlossaryTerm(_StrictContractModel):
-    """Glossary term rule."""
-
-    source: NonEmptyStr
-    target: NonEmptyStr
-    notes: str | None = None
-
-    @model_validator(mode="before")
-    @classmethod
-    def _reject_null_optionals(cls, data: Any) -> Any:
-        return _reject_explicit_null_optionals(data, ("notes",))
-
-    @model_serializer(mode="wrap")
-    def _serialize_wire(self, handler: Any) -> dict[str, Any]:
-        raw: dict[str, Any] = handler(self)
-        return {k: v for k, v in raw.items() if v is not None}
-
-
-class SeriesGlossary(_StrictContractModel):
-    """Series glossary metadata."""
-
-    seriesId: NonEmptyStr
-    terms: list[SeriesGlossaryTerm]
-    tone: str | None = None
-
-    @model_validator(mode="before")
-    @classmethod
-    def _reject_null_optionals(cls, data: Any) -> Any:
-        return _reject_explicit_null_optionals(data, ("tone",))
-
-    @model_serializer(mode="wrap")
-    def _serialize_wire(self, handler: Any) -> dict[str, Any]:
-        raw: dict[str, Any] = handler(self)
-        return {k: v for k, v in raw.items() if v is not None}
-
-
-class PageContextEntry(_StrictContractModel):
-    """Previous page summary entry in context window."""
-
-    pageIndex: StrictNonNegInt
-    source: str
-    translated: str
-
-
-class TranslatePageRequest(_StrictContractModel):
-    """Client translation request contract."""
-
-    pageId: NonEmptyStr
-    sourceLang: SourceLanguage
-    targetLang: TargetLanguage
-    readingDirection: ReadingDirection
-    lines: list[Line]
-    glossary: SeriesGlossary
-    context: list[PageContextEntry]
-
-    @model_validator(mode="after")
-    def _validate_unique_lines(self) -> "TranslatePageRequest":
-        seen: set[str] = set()
-        for line in self.lines:
-            if line.id in seen:
-                raise ValueError(f"Duplicate request line ID: {line.id}")
-            seen.add(line.id)
-        return self
-
-
-class TranslationFailure(_StrictContractModel):
-    """Per-line translation failure entry."""
-
-    id: NonEmptyStr
-    code: TranslationFailureCode
-
-
-class TranslatePageResponse(_StrictContractModel):
-    """Client translation response contract."""
-
-    lines: list[Line]
-    failures: list[TranslationFailure]
-    providerId: NonEmptyStr
-    model: NonEmptyStr
-
-    @model_validator(mode="after")
-    def _validate_unique_ids(self) -> "TranslatePageResponse":
-        line_ids: set[str] = set()
-        for line in self.lines:
-            if line.id in line_ids:
-                raise ValueError(f"Duplicate response line ID: {line.id}")
-            line_ids.add(line.id)
-
-        failure_ids: set[str] = set()
-        for failure in self.failures:
-            if failure.id in failure_ids:
-                raise ValueError(f"Duplicate response failure ID: {failure.id}")
-            if failure.id in line_ids:
-                raise ValueError(f"ID cannot appear in both lines and failures: {failure.id}")
-            failure_ids.add(failure.id)
-        return self
-
-
-class OcrRecord(_StrictContractModel):
-    """Allowlisted OCR cache record."""
-
-    width: StrictPositiveInt
-    height: StrictPositiveInt
-    pipelineVersion: NonEmptyStr
-    detectedLanguage: DetectedLanguage
-    bubbles: list[OcrBubble]
-
-    @model_validator(mode="after")
-    def _validate_unique_bubbles(self) -> "OcrRecord":
-        seen: set[str] = set()
-        for bubble in self.bubbles:
-            if bubble.id in seen:
-                raise ValueError(f"Duplicate bubble ID: {bubble.id}")
-            seen.add(bubble.id)
-        return self
-
-
-class TranslationRecord(_StrictContractModel):
-    """Allowlisted translation cache record."""
-
-    lines: list[Line]
-    providerId: NonEmptyStr
-    model: NonEmptyStr
-
-    @model_validator(mode="after")
-    def _validate_unique_lines(self) -> "TranslationRecord":
-        seen: set[str] = set()
-        for line in self.lines:
-            if line.id in seen:
-                raise ValueError(f"Duplicate line ID: {line.id}")
-            seen.add(line.id)
-        return self
-
-
-class EditTypography(_StrictContractModel):
-    """Optional typography overrides for user edits."""
-
-    fontFamily: NonEmptyStr | None = None
-    fontSizePx: StrictPositiveFloat | None = None
-    colorHex: HexColor | None = None
-    fillHex: HexColor | None = None
-    align: Literal["left", "center", "right"] | None = None
-    lineHeight: StrictPositiveFloat | None = None
-
-    @model_validator(mode="before")
-    @classmethod
-    def _reject_null_optionals(cls, data: Any) -> Any:
-        return _reject_explicit_null_optionals(
-            data, ("fontFamily", "fontSizePx", "colorHex", "fillHex", "align", "lineHeight")
-        )
-
-    @model_serializer(mode="wrap")
-    def _serialize_wire(self, handler: Any) -> dict[str, Any]:
-        raw: dict[str, Any] = handler(self)
-        return {k: v for k, v in raw.items() if v is not None}
-
-
-class EditRecord(_StrictContractModel):
-    """Allowlisted manual edit record."""
-
-    projectId: NonEmptyStr
-    sourceDigest: NonEmptyStr
-    regionId: NonEmptyStr
-    revision: StrictNonNegInt
-    correctedSourceText: str | None = None
-    correctedTranslation: str | None = None
-    textBox: Box | None = None
-    innerBox: Box | None = None
-    typography: EditTypography | None = None
-
-    @model_validator(mode="before")
-    @classmethod
-    def _reject_null_optionals(cls, data: Any) -> Any:
-        return _reject_explicit_null_optionals(
-            data,
-            (
-                "correctedSourceText",
-                "correctedTranslation",
-                "textBox",
-                "innerBox",
-                "typography",
-            ),
-        )
-
-    @model_serializer(mode="wrap")
-    def _serialize_wire(self, handler: Any) -> dict[str, Any]:
-        raw: dict[str, Any] = handler(self)
-        return {k: v for k, v in raw.items() if v is not None}
-
-
-def validate_translation_coverage(
-    request: TranslatePageRequest,
-    response: TranslatePageResponse,
-) -> TranslatePageResponse:
-    """Verify every requested line ID appears exactly once across response lines/failures."""
-    requested_ids = {line.id for line in request.lines}
-    covered_ids = {line.id for line in response.lines} | {f.id for f in response.failures}
-    extra_ids = sorted(covered_ids - requested_ids)
-    missing_ids = [line.id for line in request.lines if line.id not in covered_ids]
-    if extra_ids or missing_ids:
-        raise ValueError(
-            f"Translation coverage mismatch (missing={missing_ids}, extra={extra_ids})"
-        )
-    return response
-
-
-_KIND_TO_MODEL: dict[str, type[BaseModel]] = {
-    "ocr-options": OcrOptions,
-    "ocr-page": OcrPage,
-    "worker-health": WorkerHealthResponse,
-    "worker-error": WorkerErrorResponse,
-    "translate-page-request": TranslatePageRequest,
-    "translate-page-response": TranslatePageResponse,
-    "ocr-record": OcrRecord,
-    "translation-record": TranslationRecord,
-    "edit-record": EditRecord,
-}
-
-
-def parse_contract_by_kind(kind: str, raw: Any) -> Any:
-    """Validate a raw JSON payload against the named contracts/v1 kind."""
-    if kind == "translation-coverage":
-        if not isinstance(raw, dict) or "request" not in raw or "response" not in raw:
-            raise ValueError("translation-coverage fixture requires 'request' and 'response'")
-        req = TranslatePageRequest.model_validate(raw["request"])
-        res = TranslatePageResponse.model_validate(raw["response"])
-        return validate_translation_coverage(req, res)
-    model_cls = _KIND_TO_MODEL.get(kind)
-    if model_cls is None:
-        raise KeyError(f"Unknown contract kind: {kind!r}")
-    return model_cls.model_validate(raw)

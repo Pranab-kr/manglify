@@ -96,10 +96,6 @@ export const QUALITY_PRESETS: Readonly<Record<QualityPresetName, QualityPreset>>
   },
 };
 
-export function cloneQualityPreset(name: QualityPresetName): QualityPreset {
-  return { ...QUALITY_PRESETS[name] };
-}
-
 export function createProviderConfigFromPreset(
   presetId: string,
   overrides: Partial<ProviderConfig> = {},

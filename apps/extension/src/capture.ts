@@ -2,8 +2,6 @@ import { type Box, BoxSchema, type PixelBox, type Size2D } from "@manglify/share
 
 export const MAX_CAPTURE_BYTES = 16 * 1024 * 1024;
 export const MAX_CAPTURE_PIXELS = 32_000_000;
-export const DEFAULT_TILE_WINDOW_PX = 1400;
-export const DEFAULT_TILE_OVERLAP_PX = 250;
 
 export interface BoundedCapturePlan {
   sourceWidth: number;
@@ -80,48 +78,6 @@ export function computeBoundedCaptureDimensions(
     boundsInSource,
     downscaled,
   };
-}
-
-export function planBoundedTiles(
-  sourceWidth: number,
-  sourceHeight: number,
-  windowHeightPx = DEFAULT_TILE_WINDOW_PX,
-  overlapPx = DEFAULT_TILE_OVERLAP_PX,
-): Box[] {
-  const safeW = Math.max(1, Math.round(sourceWidth));
-  const safeH = Math.max(1, Math.round(sourceHeight));
-  if (safeH <= windowHeightPx && safeW * safeH <= MAX_CAPTURE_PIXELS) {
-    return [{ x: 0, y: 0, width: 1, height: 1 }];
-  }
-
-  const maxHByPixels = Math.max(1, Math.floor(MAX_CAPTURE_PIXELS / safeW));
-  const winH = Math.min(Math.max(1, windowHeightPx), maxHByPixels);
-  const step = Math.max(1, winH - Math.min(overlapPx, Math.floor(winH / 2)));
-
-  const tiles: Box[] = [];
-  let yPx = 0;
-  while (yPx < safeH) {
-    const remaining = safeH - yPx;
-    const hPx = Math.min(winH, remaining);
-    const actualY = hPx < winH && safeH > winH ? Math.max(0, safeH - winH) : yPx;
-    const actualH = Math.min(winH, safeH - actualY);
-
-    tiles.push(
-      BoxSchema.parse({
-        x: 0,
-        y: actualY / safeH,
-        width: 1,
-        height: actualH / safeH,
-      }),
-    );
-
-    if (actualY + actualH >= safeH) {
-      break;
-    }
-    yPx += step;
-  }
-
-  return tiles;
 }
 
 export function mapVisibleCaptureBoxToSource(

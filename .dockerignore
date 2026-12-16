@@ -5,10 +5,6 @@ node_modules/
 .turbo/
 .wxt/
 .venv/
-.release-output/
-.benchmark-output/
-experiments/feasibility/weights/
-experiments/feasibility/private/
 services/ai-worker/weights/
 *.onnx
 .env

@@ -45,17 +45,17 @@ Windows PowerShell:
 uv run --directory services/ai-worker uvicorn app.main:app --host 127.0.0.1 --port 8000 --no-access-log
 ```
 
-### 2.3 Verify Native Worker Health & Synthetic OCR
+### 2.3 Verify Native Worker Health
 ```bash
 curl -sS http://127.0.0.1:8000/health
 ```
-Submit a synthetic fixture (zero private artwork):
+Submit a local PNG page:
 ```bash
 curl -sS -X POST "http://127.0.0.1:8000/api/v1/ocr?sourceLang=ja&readingDirection=rtl&cleaning=solid" \
   -H "Content-Type: image/png" \
-  --data-binary "@experiments/feasibility/fixtures/images/ja_page.png"
+  --data-binary "@/path/to/page.png"
 ```
-Expected: HTTP `200` with `version: 1`, `detectedLanguage: "ja"`, and `bubbles` matching the synthetic page.
+Expected: HTTP `200` with `version: 1`, `detectedLanguage: "ja"`, and detected `bubbles`.
 
 ---
 
@@ -83,11 +83,11 @@ curl -i http://127.0.0.1:8000/health
 # Verify authenticated /health returns 200 with valid v1 schema
 curl -sS -H "Authorization: Bearer ${MANGLIFY_WORKER_AUTH_TOKEN}" http://127.0.0.1:8000/health
 
-# Submit synthetic Phase 0 PNG
+# Submit a local PNG page
 curl -sS -X POST "http://127.0.0.1:8000/api/v1/ocr?sourceLang=ja&readingDirection=rtl&cleaning=solid" \
   -H "Authorization: Bearer ${MANGLIFY_WORKER_AUTH_TOKEN}" \
   -H "Content-Type: image/png" \
-  --data-binary "@experiments/feasibility/fixtures/images/ja_page.png"
+  --data-binary "@/path/to/page.png"
 ```
 
 ### 3.3 Optional Linux NVIDIA GPU Profile (`ai-worker-gpu`)
@@ -147,13 +147,11 @@ export MANGLIFY_WORKER_ALLOWED_ORIGINS='["https://reader.example.internal","http
 
 `@manglify/web` runs 100% of archive unpacking, image decoding, OCR dispatch, translation calls, IndexedDB storage, and Canvas export inside the user's browser.
 
-### 5.1 Build & Zero-Secret Verification
+### 5.1 Build
 ```bash
 pnpm install --frozen-lockfile
 pnpm build
-pnpm release:verify
 ```
-`pnpm release:verify` audits every JS/CSS file under `apps/web/.next/static/` to ensure zero provider API keys, zero local `.env` secrets, and zero external font CDN URLs (`fonts.googleapis.com` / `fonts.gstatic.com`) are bundled.
 
 Optionally run the containerized Next.js standalone UI (`http://127.0.0.1:3000`, zero provider secrets):
 ```bash
@@ -214,4 +212,4 @@ docker compose --profile web up --build -d web
 - **Credential rotation**:
   - Generate a new `MANGLIFY_WORKER_AUTH_TOKEN`, restart `ai-worker`, and update the token in Web `/settings` or Extension Options.
 - **Complete host & client deletion**:
-  - Stop and remove containers (`docker compose down --remove-orphans --volumes`), optionally delete `services/ai-worker/weights/` and `.release-output/`, and in the browser click **Clear All Local Data** in `/privacy` or Extension Options (and clear browser site storage / uninstall the extension).
+  - Stop and remove containers (`docker compose down --remove-orphans --volumes`), optionally delete `services/ai-worker/weights/`, and in the browser click **Clear All Local Data** in `/privacy` or Extension Options (and clear browser site storage / uninstall the extension).

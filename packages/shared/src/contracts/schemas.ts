@@ -495,10 +495,6 @@ export function createCacheEntrySchema<TSchema extends z.ZodTypeAny>(valueSchema
   });
 }
 
-export const OcrCacheEntrySchema = createCacheEntrySchema(OcrRecordSchema);
-export const TranslationCacheEntrySchema = createCacheEntrySchema(TranslationRecordSchema);
-export const EditCacheEntrySchema = createCacheEntrySchema(EditRecordSchema);
-
 function parseWithSchema<T>(schema: z.ZodType<T>, input: unknown, label: string): T {
   const result = schema.safeParse(input);
   if (!result.success) {
@@ -509,10 +505,6 @@ function parseWithSchema<T>(schema: z.ZodType<T>, input: unknown, label: string)
     throw new ContractValidationError(`Invalid ${label}: ${issues.join("; ")}`, issues);
   }
   return result.data;
-}
-
-export function parseOcrOptions(input: unknown): OcrOptions {
-  return parseWithSchema(OcrOptionsSchema, input, "OcrOptions");
 }
 
 export function parseOcrPage(input: unknown): OcrPage {

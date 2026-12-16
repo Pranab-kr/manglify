@@ -88,18 +88,6 @@ export function normalizeBox(pixelBox: PixelBox, imageWidth: number, imageHeight
   return BoxSchema.parse({ x, y, width, height });
 }
 
-export function denormalizeBox(box: Box, imageWidth: number, imageHeight: number): PixelBox {
-  const validBox = BoxSchema.parse(box);
-  assertPositiveFinite(imageWidth, "imageWidth");
-  assertPositiveFinite(imageHeight, "imageHeight");
-  return {
-    x: validBox.x * imageWidth,
-    y: validBox.y * imageHeight,
-    width: validBox.width * imageWidth,
-    height: validBox.height * imageHeight,
-  };
-}
-
 export function mapCropToSource(boxInCrop: Box, cropBoundsInSource: Box): Box {
   const validInner = BoxSchema.parse(boxInCrop);
   const validCrop = BoxSchema.parse(cropBoundsInSource);
@@ -117,20 +105,6 @@ export function mapCropToSource(boxInCrop: Box, cropBoundsInSource: Box): Box {
   }
 
   return BoxSchema.parse({ x, y, width, height });
-}
-
-export function sourceToStripPoint(
-  sourceX: number,
-  sourceY: number,
-  segment: SeamSegment,
-): Point2D {
-  assertFinite(sourceX, "sourceX");
-  assertFinite(sourceY, "sourceY");
-  const { scaleX, scaleY } = resolveSegmentScales(segment);
-  return {
-    x: segment.offsetX + (sourceX - segment.cropLeft) * scaleX,
-    y: segment.offsetY + (sourceY - segment.cropTop) * scaleY,
-  };
 }
 
 export function stripToSourcePoint(stripX: number, stripY: number, segment: SeamSegment): Point2D {

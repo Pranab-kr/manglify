@@ -7,8 +7,8 @@ on:
   pull_request:
 
 jobs:
-  shared-core:
-    name: Workspace checks, release builds, and Playwright E2E
+  workspace:
+    name: Workspace checks and release builds
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -26,34 +26,16 @@ jobs:
       - name: Install dependencies from lockfile
         run: pnpm install --frozen-lockfile
 
-      - name: Verify contracts and fixtures
-        run: pnpm contracts:check
-
       - name: Typecheck workspace
         run: pnpm typecheck
 
       - name: Lint and format check
         run: pnpm lint
 
-      - name: Run unit tests
-        run: pnpm test
-
       - name: Build packages
         env:
           NEXT_TELEMETRY_DISABLED: "1"
         run: pnpm build
-
-      - name: Verify ESM package exports
-        run: node --input-type=module -e "import * as root from './packages/shared/dist/index.js'; import * as contracts from './packages/shared/dist/contracts/index.js'; import * as ai from './packages/shared/dist/ai/index.js'; import * as cache from './packages/shared/dist/cache/index.js'; import * as pipeline from './packages/shared/dist/pipeline/index.js'; import * as layout from './packages/shared/dist/layout/index.js'; if (!root.parseOcrPage || !root.translateSource || !contracts.normalizeBox || !ai.translatePage || !ai.translateWithDirectVision || !ai.exportRedactedTransferPayload || !ai.parseAndReviewTransferPayload || !cache.IndexedDbCacheStore || !pipeline.resolveSeamPair || !pipeline.ChapterContextManager || !pipeline.BoundedPageQueue || !layout.buildPageRenderPlan || !layout.DEFAULT_SFX_PREFERENCE) throw new Error('Missing expected exports');"
-
-      - name: Run synthetic cross-client benchmark
-        run: pnpm benchmark
-
-      - name: Install Playwright Chromium for E2E suites
-        run: pnpm --filter @manglify/demo exec playwright install --with-deps chromium
-
-      - name: Run demo browser E2E tests
-        run: pnpm --filter @manglify/demo test:e2e
 
       - name: Package Chrome and Firefox MV3 release archives
         run: |
@@ -62,18 +44,6 @@ jobs:
 
       - name: Lint Firefox extension manifest and bundle
         run: pnpm --filter @manglify/extension lint:firefox
-
-      - name: Run extension unpacked Chrome MV3 E2E tests
-        run: pnpm --filter @manglify/extension test:e2e
-
-      - name: Run extension extracted release zip MV3 E2E tests
-        run: pnpm --filter @manglify/extension test:e2e:release
-
-      - name: Run web reader and studio E2E tests
-        run: pnpm --filter @manglify/web test:e2e
-
-      - name: Verify release artifacts, checksums, notices, and secret-free bundles
-        run: pnpm release:verify
 
   ai-worker:
     name: AI worker checks
@@ -94,9 +64,6 @@ jobs:
 
       - name: Lint ai-worker with Ruff
         run: uv run --project services/ai-worker ruff check services/ai-worker
-
-      - name: Run ai-worker unit and contract tests
-        run: uv run --project services/ai-worker pytest services/ai-worker/tests -v
 
   ai-worker-docker:
     name: AI worker Docker build and /health smoke

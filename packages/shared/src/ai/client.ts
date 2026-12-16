@@ -1,7 +1,6 @@
 import {
   type Line,
   type TranslatePageRequest,
-  type TranslatePageResponse,
   type TranslationFailure,
   validateTranslationCoverage,
 } from "../contracts/index.js";
@@ -901,14 +900,4 @@ export async function translatePageWithDiagnostics(
         : { costEstimate: "unavailable" },
     },
   };
-}
-
-export async function translatePage(
-  request: TranslatePageRequest,
-  provider: ProviderConfig,
-  context: ProviderClientContext,
-  signal?: AbortSignal,
-): Promise<TranslatePageResponse> {
-  const result = await translatePageWithDiagnostics(request, provider, context, signal);
-  return result.response;
 }

@@ -5,7 +5,6 @@ from __future__ import annotations
 import io
 import logging
 import warnings
-from typing import Literal
 
 from fastapi import Request
 from PIL import Image, ImageOps, UnidentifiedImageError
@@ -194,12 +193,3 @@ def decode_bounded_image(
                 im.close()
     finally:
         bio.close()
-
-
-def effective_device_label(device: Literal["cpu", "cuda", "auto"], providers: list[str]) -> str:
-    """Return canonical public device string ('cuda' or 'cpu')."""
-    if device == "cpu":
-        return "cpu"
-    return "cuda" if any(
-        (p[0] if isinstance(p, tuple) else p) == "CUDAExecutionProvider" for p in providers
-    ) else "cpu"

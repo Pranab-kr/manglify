@@ -13,7 +13,6 @@ import {
 export const DEFAULT_SEAM_BAND_HEIGHT_PX = 480;
 export const DEFAULT_MAX_SEAM_WIDTH_RATIO = 2.0;
 export const DEFAULT_MAX_SEAM_STRIP_PIXELS = 32_000_000;
-const SEAM_EDGE_THRESHOLD = 0.03;
 
 export interface SeamSourceDescriptor {
   sourceId: string;
@@ -213,18 +212,6 @@ export async function authorizeAndPlanNeighborSeam(
     return null;
   }
   return { neighbor, plan };
-}
-
-export function isEdgeTouchingCandidate(
-  bubble: Pick<OcrBubble, "textBox" | "innerBox">,
-  edge: "top" | "bottom",
-  threshold = SEAM_EDGE_THRESHOLD,
-): boolean {
-  const target = bubble.innerBox ?? bubble.textBox;
-  if (edge === "top") {
-    return target.y <= threshold;
-  }
-  return target.y + target.height >= 1 - threshold;
 }
 
 function boxOverlapStats(a: Box, b: Box): { iou: number; maxContainment: number } {
