@@ -316,6 +316,59 @@ def test_auto_vertical_ja_reuses_probe_without_running_manga_ocr_twice(
     assert ja_calls == 1
 
 
+def test_latin_spanish_multiline_joins_with_spaces_and_skips_korean_probe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Latin/Spanish/romanized multiline text joins with spaces and skips redundant ko_rec probe."""
+    from app.pipeline import ocr as ocr_mod
+    from app.pipeline.ocr import OcrPipeline
+    from app.pipeline.slicer import TileDetection
+    from app.schemas import OcrOptions
+
+    ko_calls = 0
+
+    class _FakeDetector:
+        def detect(self, tile: np.ndarray) -> tuple[list[Any], list[Any], list[float]]:
+            return [], [], []
+
+    class _FakeZhRec:
+        def recognize(
+            self, crops_rgb: list[np.ndarray], *, run_cls: bool = True
+        ) -> list[tuple[str, float]]:
+            return [("CONFESION", 0.98), ("DE HYUN SOUL", 0.97), ("COMPLETADA", 0.99)]
+
+    class _FakeKoRec:
+        def recognize(
+            self, crops_rgb: list[np.ndarray], *, run_cls: bool = True
+        ) -> list[tuple[str, float]]:
+            nonlocal ko_calls
+            ko_calls += 1
+            return [("CONFESION", 0.70)]
+
+    pipeline = object.__new__(OcrPipeline)
+    pipeline.detector = _FakeDetector()  # type: ignore[assignment]
+    pipeline.zh_rec = _FakeZhRec()  # type: ignore[assignment]
+    pipeline.ko_rec = _FakeKoRec()  # type: ignore[assignment]
+    pipeline.manga_ocr = None  # type: ignore[assignment]
+
+    monkeypatch.setattr(
+        ocr_mod,
+        "detect_text_regions",
+        lambda rgb, fn, cancel_event=None: [
+            TileDetection(box=(80, 100, 320, 220), poly=None, score=0.95, tile_idx=0)
+        ],
+    )
+    img = Image.new("RGB", (400, 320), (255, 255, 255))
+    res = pipeline.process_image(
+        img,
+        OcrOptions(sourceLang="auto", readingDirection="vertical-strip", cleaning="none"),
+    )
+    assert res["detectedLanguage"] == "unknown"
+    assert len(res["bubbles"]) == 1
+    assert res["bubbles"][0]["sourceText"] == "CONFESION DE HYUN SOUL COMPLETADA"
+    assert ko_calls == 0
+
+
 @pytest.mark.skipif(
     not _all_weights_present() or not MANIFEST_PATH.is_file(),
     reason="Prepared ONNX weights or Phase 0 fixture manifest not present on disk.",

@@ -60,7 +60,7 @@ class WorkerSettings(BaseSettings):
     auth_token: SecretStr | None = None
     offline: bool = True
     allow_runtime_downloads: bool = False
-    pipeline_version: str = Field(default="2.3.0", min_length=1)
+    pipeline_version: str = Field(default="2.4.0", min_length=1)
     inference_timeout_s: float = Field(default=120.0, gt=0.0)
     simulate_cuda_unavailable: bool = False
     enable_inpainting: bool = False

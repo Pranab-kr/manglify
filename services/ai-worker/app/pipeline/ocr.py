@@ -190,6 +190,21 @@ def _is_han(ch: str) -> bool:
     )
 
 
+def _is_latin_letter(ch: str) -> bool:
+    return ("a" <= ch <= "z") or ("A" <= ch <= "Z") or ("\u00c0" <= ch <= "\u024f")
+
+
+def _is_clear_latin_text(text: str, conf: float | None) -> bool:
+    """Return True when high-confidence Latin/romanized text needs no CJK probe."""
+    if (conf or 0.0) < 0.70:
+        return False
+    latin_count = sum(1 for c in text if _is_latin_letter(c))
+    if latin_count < 4:
+        return False
+    cjk_count = sum(1 for c in text if _is_hangul(c) or _is_kana(c) or _is_han(c))
+    return cjk_count == 0
+
+
 def resolve_auto_language(probes: list[ScriptProbe]) -> DetectedLanguage:
     """Infer page language from multilingual probes, returning 'unknown' on ambiguous Han."""
     if not probes:
@@ -590,7 +605,10 @@ class OcrPipeline:
         preds = rec.recognize(line_crops, run_cls=(not grp.vertical))
         texts = [txt.strip() for txt, _ in preds if txt.strip()]
         scores = [sc for txt, sc in preds if txt.strip()]
-        joined = (" ".join(texts) if join_space else "".join(texts)).strip()
+        needs_space = join_space or any(
+            sum(1 for c in t if _is_latin_letter(c)) >= 2 for t in texts
+        )
+        joined = (" ".join(texts) if needs_space else "".join(texts)).strip()
         return unicodedata.normalize("NFC", joined), calibrate_ctc_confidence(scores)
 
     def _recognize_ja(self, rgb: np.ndarray, grp: GroupedRegion) -> tuple[str, None]:
@@ -638,12 +656,28 @@ class OcrPipeline:
         else:
             probes: list[ScriptProbe] = []
             detected_lang: DetectedLanguage = "unknown"
+            clear_latin_bubbles = 0
             for idx, grp in enumerate(groups):
                 if cancel_event is not None and cancel_event.is_set():
                     raise InferenceCancelledError("Inference cancelled during script probing")
                 zh_txt, zh_conf = self._recognize_ctc(rgb, grp, self.zh_rec, join_space=False)
-                ko_txt, ko_conf = self._recognize_ctc(rgb, grp, self.ko_rec, join_space=True)
                 cached_zh[idx] = (zh_txt, zh_conf)
+                if _is_clear_latin_text(zh_txt, zh_conf):
+                    clear_latin_bubbles += 1
+                    probes.append(
+                        ScriptProbe(
+                            ch_text=zh_txt,
+                            ch_conf=zh_conf,
+                            ko_text="",
+                            ko_conf=0.0,
+                            vertical=grp.vertical,
+                            ja_probe_text="",
+                        )
+                    )
+                    if clear_latin_bubbles >= 2:
+                        break
+                    continue
+                ko_txt, ko_conf = self._recognize_ctc(rgb, grp, self.ko_rec, join_space=True)
                 cached_ko[idx] = (ko_txt, ko_conf)
                 ja_probe = ""
                 if grp.vertical and not any(_is_kana(c) for c in zh_txt):

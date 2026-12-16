@@ -649,7 +649,7 @@ def estimate_bubble_interior(
     if pass1.enclosed or not is_light_bubble:
         return pass1
 
-    # Pass 2: seal small 3-18px gaps between radial shout/thought burst spikes ("||||||")
+    # Pass 2/3: seal gaps between radial spikes (13-19px) or decorative hearts/stars (up to 29px)
     spiky_text_mask = tb_mask.copy()
     if other_text_boxes:
         for ob in other_text_boxes:
@@ -662,7 +662,7 @@ def estimate_bubble_interior(
     raw_spiky_outline = (
         ((roi_gray < 210) | (color_dist > 32.0)) & (spiky_text_mask == 0)
     ).astype(np.uint8)
-    for ksize in (13, 19):
+    for ksize in (13, 19, 29):
         spiky_close_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ksize, ksize))
         closed_spiky = cv2.morphologyEx(raw_spiky_outline, cv2.MORPH_CLOSE, spiky_close_k)
         closed_spiky[spiky_text_mask > 0] = 0
@@ -671,4 +671,172 @@ def estimate_bubble_interior(
         pass2 = _evaluate_candidate(filled_pass2, spiky_barrier=closed_spiky)
         if pass2.enclosed:
             return pass2
-    return BubbleInterior(enclosed=False)
+
+    # Pass 3b: open-bottom / 3-sided curved speech bubble over pure uniform white background
+    # (e.g. a bubble whose bottom arc fades into pure white gutter, never a giant panel or gradient)
+    bg_samples = t_patch[t_gray >= 210]
+    if len(bg_samples) < 16:
+        return BubbleInterior(enclosed=False)
+    if (
+        float(np.percentile(t_gray, 70)) < 235.0
+        or float(np.mean(np.std(bg_samples, axis=0))) > 10.0
+    ):
+        return BubbleInterior(enclosed=False)
+
+    max_ray = 165
+    rh, rw = roi.shape[:2]
+    tb_h = max(1, local_ty2 - local_ty1)
+    tb_w = max(1, local_tx2 - local_tx1)
+
+    def _ray_distances(direction: str) -> list[int]:
+        hits: list[int] = []
+        if direction == "left":
+            y_samples = np.linspace(
+                max(0, local_ty1 + tb_h * 0.15),
+                min(rh - 1, local_ty2 - tb_h * 0.15),
+                9,
+            )
+            for yf in y_samples:
+                y = int(round(float(yf)))
+                limit = min(max_ray, local_tx1)
+                for step in range(4, limit):
+                    if raw_spiky_outline[y, local_tx1 - step] > 0:
+                        hits.append(step)
+                        break
+        elif direction == "right":
+            y_samples = np.linspace(
+                max(0, local_ty1 + tb_h * 0.15),
+                min(rh - 1, local_ty2 - tb_h * 0.15),
+                9,
+            )
+            for yf in y_samples:
+                y = int(round(float(yf)))
+                limit = min(max_ray, rw - local_tx2)
+                for step in range(4, limit):
+                    if raw_spiky_outline[y, local_tx2 + step - 1] > 0:
+                        hits.append(step)
+                        break
+        elif direction == "up":
+            x_samples = np.linspace(
+                max(0, local_tx1 + tb_w * 0.15),
+                min(rw - 1, local_tx2 - tb_w * 0.15),
+                9,
+            )
+            for xf in x_samples:
+                x = int(round(float(xf)))
+                limit = min(max_ray, local_ty1)
+                for step in range(4, limit):
+                    if raw_spiky_outline[local_ty1 - step, x] > 0:
+                        hits.append(step)
+                        break
+        else:
+            x_samples = np.linspace(
+                max(0, local_tx1 + tb_w * 0.15),
+                min(rw - 1, local_tx2 - tb_w * 0.15),
+                9,
+            )
+            for xf in x_samples:
+                x = int(round(float(xf)))
+                limit = min(max_ray, rh - local_ty2)
+                for step in range(4, limit):
+                    if raw_spiky_outline[local_ty2 + step - 1, x] > 0:
+                        hits.append(step)
+                        break
+        return hits
+
+    hits_left = _ray_distances("left")
+    hits_right = _ray_distances("right")
+    hits_up = _ray_distances("up")
+    hits_down = _ray_distances("down")
+
+    bounded_sides = sum(
+        1 for h_list in (hits_left, hits_right, hits_up, hits_down) if len(h_list) >= 4
+    )
+    if bounded_sides < 3:
+        return BubbleInterior(enclosed=False)
+
+    margin_arc = 2
+    open_pad = 16
+    outer_x1 = (
+        max(0, local_tx1 - int(np.max(hits_left)) - margin_arc)
+        if len(hits_left) >= 4
+        else max(0, local_tx1 - open_pad)
+    )
+    outer_x2 = (
+        min(rw, local_tx2 + int(np.max(hits_right)) + margin_arc)
+        if len(hits_right) >= 4
+        else min(rw, local_tx2 + open_pad)
+    )
+    outer_y1 = (
+        max(0, local_ty1 - int(np.max(hits_up)) - margin_arc)
+        if len(hits_up) >= 4
+        else max(0, local_ty1 - open_pad)
+    )
+    outer_y2 = (
+        min(rh, local_ty2 + int(np.max(hits_down)) + margin_arc)
+        if len(hits_down) >= 4
+        else min(rh, local_ty2 + open_pad)
+    )
+
+    open_filled = np.zeros((rh, rw), dtype=np.uint8)
+    open_filled[outer_y1:outer_y2, outer_x1:outer_x2] = filled_base[
+        outer_y1:outer_y2, outer_x1:outer_x2
+    ]
+    open_filled[raw_spiky_outline > 0] = 0
+    _, open_labels, _, _ = cv2.connectedComponentsWithStats(open_filled, connectivity=4)
+    tb_lbls = open_labels[local_ty1:local_ty2, local_tx1:local_tx2]
+    tb_nz = tb_lbls[tb_lbls > 0]
+    if len(tb_nz) == 0:
+        return BubbleInterior(enclosed=False)
+    o_vals, o_counts = np.unique(tb_nz, return_counts=True)
+    o_cid = int(o_vals[int(np.argmax(o_counts))])
+    raw_open_comp = (open_labels == o_cid).astype(np.uint8)
+    o_contours, _ = cv2.findContours(raw_open_comp, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    open_mask = np.zeros_like(raw_open_comp)
+    if o_contours:
+        cv2.drawContours(open_mask, o_contours, -1, 1, thickness=-1)
+    else:
+        open_mask = raw_open_comp
+
+    open_area = int(np.sum(open_mask > 0))
+    if open_area < max(64, int(text_area * 1.05)) or open_area > int(0.22 * page_area):
+        return BubbleInterior(enclosed=False)
+
+    open_bg_mask = (open_mask > 0) & (spiky_text_mask == 0) & (uniform_mask > 0)
+    if int(np.sum(open_bg_mask)) < 50:
+        return BubbleInterior(enclosed=False)
+    open_std = float(np.mean(np.std(roi[open_bg_mask], axis=0)))
+    if open_std > 12.0:
+        return BubbleInterior(enclosed=False)
+
+    local_inner = compute_bubble_inner_box(open_mask, (local_tx1, local_ty1, local_tx2, local_ty2))
+    if local_inner is None:
+        return BubbleInterior(enclosed=False)
+
+    oys, oxs = np.where(open_mask > 0)
+    contour_box = (
+        rx1 + int(np.min(oxs)),
+        ry1 + int(np.min(oys)),
+        rx1 + int(np.max(oxs)) + 1,
+        ry1 + int(np.max(oys)) + 1,
+    )
+    inner_box = (
+        rx1 + local_inner[0],
+        ry1 + local_inner[1],
+        rx1 + local_inner[2],
+        ry1 + local_inner[3],
+    )
+    fill_rgb = np.median(roi[open_bg_mask], axis=0)
+    fill_hex = _rgb_to_hex(fill_rgb)
+    ink_hex = "#111111" if float(np.mean(fill_rgb)) >= 128.0 else "#FFFFFF"
+    return BubbleInterior(
+        enclosed=True,
+        inner_box=inner_box,
+        contour_box=contour_box,
+        fill_hex=fill_hex,
+        ink_hex=ink_hex,
+        border_ratio=round(bounded_sides / 4.0, 3),
+        interior_std=round(open_std, 3),
+        mask_roi=open_mask,
+        roi_origin=(rx1, ry1),
+    )

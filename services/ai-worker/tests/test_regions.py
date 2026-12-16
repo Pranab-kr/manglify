@@ -656,6 +656,72 @@ def test_seam_split_spiky_bubble_produces_wide_comfortable_inner_box() -> None:
     )
 
 
+def test_decorated_gap_bubble_with_hearts_encloses_and_groups_all_lines() -> None:
+    """Speech bubble with ~24px decorative outline gaps encloses as one white speech bubble."""
+    from app.pipeline.association import group_detections
+    from app.pipeline.slicer import TileDetection
+
+    img = Image.new("RGB", (760, 1000), (255, 255, 255))
+    draw = ImageDraw.Draw(img)
+    # Oval speech bubble with 24px white gaps carved into the top-right and lower-right outline
+    draw.ellipse((110, 180, 610, 520), fill=(255, 255, 255), outline=(20, 20, 20), width=3)
+    draw.rectangle((450, 185, 474, 235), fill=(255, 255, 255))
+    draw.rectangle((530, 420, 554, 460), fill=(255, 255, 255))
+
+    font = _load_cjk_or_default_font(26)
+    draw.text((210, 250), "HACE TANTO QUE", font=font, fill=(18, 18, 18))
+    draw.text((190, 292), "NO APARECIA UN", font=font, fill=(18, 18, 18))
+    draw.text((185, 334), "BUEN RIVAL PARA", font=font, fill=(18, 18, 18))
+    draw.text((235, 376), "ENTRENAR", font=font, fill=(18, 18, 18))
+
+    rgb = np.asarray(img)
+    # 1-line top box + 3-line merged bottom box (reproducing DBNet split)
+    dets = [
+        TileDetection(box=(205, 246, 480, 282), poly=None, score=0.95, tile_idx=0),
+        TileDetection(box=(180, 288, 495, 412), poly=None, score=0.95, tile_idx=0),
+    ]
+    groups = group_detections(rgb, dets, "vertical-strip")
+    assert len(groups) == 1
+    grp = groups[0]
+    assert grp.enclosed is True
+    assert grp.fill_hex == "#FFFFFF"
+    assert grp.inner_box is not None
+    assert len(grp.detections) == 2
+
+
+def test_open_bottom_curved_speech_bubble_encloses_without_dark_caption_box() -> None:
+    """Speech bubble open at the bottom into pure white merges lines and gets clean white fill."""
+    from app.pipeline.association import group_detections
+    from app.pipeline.slicer import TileDetection
+
+    img = Image.new("RGB", (760, 1000), (255, 255, 255))
+    draw = ImageDraw.Draw(img)
+    # Curved bubble arc enclosing top, left, right, with completely open white bottom
+    draw.ellipse((140, 180, 620, 560), fill=(255, 255, 255), outline=(18, 18, 18), width=4)
+    draw.rectangle((120, 380, 640, 580), fill=(255, 255, 255))
+
+    font = _load_cjk_or_default_font(26)
+    draw.text((260, 250), "Y QUIERES", font=font, fill=(18, 18, 18))
+    draw.text((235, 295), "QUE ME CONFORME", font=font, fill=(18, 18, 18))
+    draw.text((270, 345), "CON TAN", font=font, fill=(18, 18, 18))
+    draw.text((315, 395), "POCO?", font=font, fill=(18, 18, 18))
+
+    rgb = np.asarray(img)
+    # 1-line top box + 2-line middle box + 1-line bottom box (reproducing Screenshot #2)
+    dets = [
+        TileDetection(box=(255, 246, 445, 282), poly=None, score=0.95, tile_idx=0),
+        TileDetection(box=(230, 290, 520, 382), poly=None, score=0.95, tile_idx=0),
+        TileDetection(box=(310, 390, 425, 428), poly=None, score=0.95, tile_idx=0),
+    ]
+    groups = group_detections(rgb, dets, "vertical-strip")
+    assert len(groups) == 1
+    grp = groups[0]
+    assert grp.enclosed is True
+    assert grp.fill_hex == "#FFFFFF"
+    assert grp.inner_box is not None
+    assert len(grp.detections) == 3
+
+
 def test_normalized_upright_coordinates_strict_bounds() -> None:
     """Normalized boxes satisfy 0<=x,y, width>0, height>0, x+width<=1, y+height<=1."""
     from app.pipeline.association import normalize_pixel_box

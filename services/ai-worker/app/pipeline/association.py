@@ -91,9 +91,10 @@ def _box_in_mask_ratio(
     return inside / box_area
 
 
-def _mask_iou(a: BubbleInterior, b: BubbleInterior) -> float:
+def _mask_overlap_stats(a: BubbleInterior, b: BubbleInterior) -> tuple[float, float]:
+    """Return (iou, containment_of_smaller) between two BubbleInterior masks."""
     if a.mask_roi is None or b.mask_roi is None:
-        return 0.0
+        return 0.0, 0.0
     ax1, ay1 = a.roi_origin
     ah, aw = a.mask_roi.shape[:2]
     ax2, ay2 = ax1 + aw, ay1 + ah
@@ -105,17 +106,21 @@ def _mask_iou(a: BubbleInterior, b: BubbleInterior) -> float:
     ix1, iy1 = max(ax1, bx1), max(ay1, by1)
     ix2, iy2 = min(ax2, bx2), min(ay2, by2)
     if ix2 <= ix1 or iy2 <= iy1:
-        return 0.0
+        return 0.0, 0.0
 
     sub_a = a.mask_roi[iy1 - ay1 : iy2 - ay1, ix1 - ax1 : ix2 - ax1] > 0
     sub_b = b.mask_roi[iy1 - by1 : iy2 - by1, ix1 - bx1 : ix2 - bx1] > 0
     inter = float(np.sum(sub_a & sub_b))
     if inter <= 0.0:
-        return 0.0
+        return 0.0, 0.0
     area_a = float(np.sum(a.mask_roi > 0))
     area_b = float(np.sum(b.mask_roi > 0))
     union = area_a + area_b - inter
-    return inter / max(1.0, union)
+    return inter / max(1.0, union), inter / max(1.0, min(area_a, area_b))
+
+
+def _mask_iou(a: BubbleInterior, b: BubbleInterior) -> float:
+    return _mask_overlap_stats(a, b)[0]
 
 
 def assign_panel_id(
@@ -158,7 +163,10 @@ def _is_same_bubble(
         return False
 
     if item_est.enclosed and item_est.contour_box is not None:
-        if _mask_iou(item_est, grp_est) >= 0.55:
+        iou, containment = _mask_overlap_stats(item_est, grp_est)
+        if iou >= 0.55:
+            return True
+        if containment >= 0.80 and _box_in_mask_ratio(item_box, grp_est) >= 0.70:
             return True
         if box_iou(item_est.contour_box, grp_est.contour_box) >= 0.72:
             return _box_in_mask_ratio(item_box, grp_est) >= 0.50
@@ -191,21 +199,30 @@ def _is_borderless_multiline_pair(
         return False
 
     height_ratio = ha / float(hb)
-    if height_ratio < 0.55 or height_ratio > 1.85:
-        return False
-
     upper, lower = (box_a, box_b) if box_a[1] <= box_b[1] else (box_b, box_a)
     gap_y = lower[1] - upper[3]
     min_h = min(ha, hb)
     max_h = max(ha, hb)
-    if gap_y < -int(0.25 * min_h) or gap_y > int(0.95 * max_h):
-        return False
 
     overlap_x = min(upper[2], lower[2]) - max(upper[0], lower[0])
     cx_u = (upper[0] + upper[2]) / 2.0
     cx_l = (lower[0] + lower[2]) / 2.0
-    if overlap_x < 0.35 * min(wa, wb) and abs(cx_u - cx_l) > 0.30 * max(wa, wb):
-        return False
+    centered_pair = (
+        overlap_x >= 0.40 * min(wa, wb) and abs(cx_u - cx_l) <= 0.25 * max(wa, wb)
+    )
+    if centered_pair:
+        # Allow a 1-line box to merge with an adjacent multi-line DBNet block in the same bubble
+        if height_ratio < 0.22 or height_ratio > 4.5:
+            return False
+        if gap_y < -int(0.25 * min_h) or gap_y > int(0.95 * min_h):
+            return False
+    else:
+        if height_ratio < 0.55 or height_ratio > 1.85:
+            return False
+        if gap_y < -int(0.25 * min_h) or gap_y > int(0.95 * max_h):
+            return False
+        if overlap_x < 0.35 * min(wa, wb) and abs(cx_u - cx_l) > 0.30 * max(wa, wb):
+            return False
 
     img_h, img_w = rgb.shape[:2]
     # Verify uniform matching background and absence of dark border/divider line in the gap
@@ -341,7 +358,7 @@ def group_detections(
                 break
         if not placed and not est.enclosed:
             for c_dets, c_est in clusters:
-                if not c_est.enclosed and any(
+                if (not c_est.enclosed or c_est.border_ratio <= 0.80) and any(
                     _is_borderless_multiline_pair(rgb, det.box, prev.box, panels)
                     for prev in c_dets
                 ):
@@ -359,6 +376,20 @@ def group_detections(
             max(d.box[2] for d in c_dets),
             max(d.box[3] for d in c_dets),
         )
+        # Re-evaluate combined multi-line block when individual lines didn't resolve or
+        # when an open-sided bubble absorbed an extra line extending past its initial slice.
+        if len(c_dets) > 1 and (
+            not c_est.enclosed
+            or (
+                c_est.border_ratio <= 0.80
+                and _box_in_mask_ratio(tb, c_est) < 0.90
+            )
+        ):
+            combined_est = estimate_bubble_interior(
+                rgb, tb, panels=panels, other_text_boxes=all_boxes
+            )
+            if combined_est.enclosed:
+                c_est = combined_est
         is_vertical = ((tb[3] - tb[1]) > (tb[2] - tb[0]) * 1.4) or any(
             (d.box[3] - d.box[1]) > (d.box[2] - d.box[0]) * 1.4 for d in c_dets
         )
