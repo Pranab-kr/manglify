@@ -495,11 +495,12 @@ export function renderPlanToCanvas(
   plan: PageRenderPlan,
   patchImages?: ReadonlyMap<string, CanvasImageSource>,
 ): void {
-  for (const item of plan.items) {
-    if (!item.renderOverlay || item.lines.length === 0) {
-      continue;
-    }
+  const activeItems = plan.items.filter((item) => item.renderOverlay && item.lines.length > 0);
+  const drawInkById = new Map<string, string>();
 
+  // Pass 1: draw all bubble solid fills, transient patches, and caption backgrounds first
+  // so no neighbor's fill rectangle can ever paint over another bubble's translated text.
+  for (const item of activeItems) {
     ctx.save();
     if (item.clipRectPx) {
       ctx.beginPath();
@@ -553,8 +554,20 @@ export function renderPlanToCanvas(
         drawInkHex = "#F8FAFC";
       }
     }
+    drawInkById.set(item.id, drawInkHex);
+    ctx.restore();
+  }
 
-    ctx.fillStyle = drawInkHex;
+  // Pass 2: draw all translated text on top of all fills
+  for (const item of activeItems) {
+    ctx.save();
+    if (item.clipRectPx) {
+      ctx.beginPath();
+      ctx.rect(item.clipRectPx.x, item.clipRectPx.y, item.clipRectPx.width, item.clipRectPx.height);
+      ctx.clip();
+    }
+
+    ctx.fillStyle = drawInkById.get(item.id) ?? item.inkHex;
     ctx.font = `600 ${item.fontSizePx}px ${item.fontFamily}`;
     ctx.textBaseline = "top";
     ctx.textAlign = item.align;

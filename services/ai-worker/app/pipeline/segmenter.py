@@ -672,18 +672,24 @@ def estimate_bubble_interior(
         if pass2.enclosed:
             return pass2
 
-    # Pass 3b: open-bottom / 3-sided curved speech bubble over pure uniform white background
-    # (e.g. a bubble whose bottom arc fades into pure white gutter, never a giant panel or gradient)
-    bg_samples = t_patch[t_gray >= 210]
+    # Pass 3b: open-bottom / 3-sided curved speech bubble over STRICT neutral near-white interior
+    # (never peach skin, colored panels, or soft artwork gradients)
+    bg_samples = t_patch[t_gray >= 220]
     if len(bg_samples) < 16:
         return BubbleInterior(enclosed=False)
+    median_bg_rgb = np.median(bg_samples, axis=0)
+    bg_min_ch = float(np.min(median_bg_rgb))
+    bg_chroma = float(np.max(median_bg_rgb) - bg_min_ch)
     if (
-        float(np.percentile(t_gray, 70)) < 235.0
-        or float(np.mean(np.std(bg_samples, axis=0))) > 10.0
+        bg_min_ch < 242.0
+        or bg_chroma > 10.0
+        or float(np.mean(np.std(bg_samples, axis=0))) > 8.0
     ):
         return BubbleInterior(enclosed=False)
 
-    max_ray = 165
+    # Raycast strictly against crisp dark ink outlines (not soft shading/hair/gradients)
+    crisp_dark_outline = ((roi_gray < 140) & (spiky_text_mask == 0)).astype(np.uint8)
+    max_ray = 145
     rh, rw = roi.shape[:2]
     tb_h = max(1, local_ty2 - local_ty1)
     tb_w = max(1, local_tx2 - local_tx1)
@@ -700,7 +706,7 @@ def estimate_bubble_interior(
                 y = int(round(float(yf)))
                 limit = min(max_ray, local_tx1)
                 for step in range(4, limit):
-                    if raw_spiky_outline[y, local_tx1 - step] > 0:
+                    if crisp_dark_outline[y, local_tx1 - step] > 0:
                         hits.append(step)
                         break
         elif direction == "right":
@@ -713,7 +719,7 @@ def estimate_bubble_interior(
                 y = int(round(float(yf)))
                 limit = min(max_ray, rw - local_tx2)
                 for step in range(4, limit):
-                    if raw_spiky_outline[y, local_tx2 + step - 1] > 0:
+                    if crisp_dark_outline[y, local_tx2 + step - 1] > 0:
                         hits.append(step)
                         break
         elif direction == "up":
@@ -726,7 +732,7 @@ def estimate_bubble_interior(
                 x = int(round(float(xf)))
                 limit = min(max_ray, local_ty1)
                 for step in range(4, limit):
-                    if raw_spiky_outline[local_ty1 - step, x] > 0:
+                    if crisp_dark_outline[local_ty1 - step, x] > 0:
                         hits.append(step)
                         break
         else:
@@ -739,7 +745,7 @@ def estimate_bubble_interior(
                 x = int(round(float(xf)))
                 limit = min(max_ray, rh - local_ty2)
                 for step in range(4, limit):
-                    if raw_spiky_outline[local_ty2 + step - 1, x] > 0:
+                    if crisp_dark_outline[local_ty2 + step - 1, x] > 0:
                         hits.append(step)
                         break
         return hits
@@ -756,7 +762,7 @@ def estimate_bubble_interior(
         return BubbleInterior(enclosed=False)
 
     margin_arc = 2
-    open_pad = 16
+    open_pad = 10
     outer_x1 = (
         max(0, local_tx1 - int(np.max(hits_left)) - margin_arc)
         if len(hits_left) >= 4
@@ -783,6 +789,31 @@ def estimate_bubble_interior(
         outer_y1:outer_y2, outer_x1:outer_x2
     ]
     open_filled[raw_spiky_outline > 0] = 0
+    # Carve out distinct neighboring text boxes (with margin) so an open-bottom bubble
+    # never expands into a nearby speech bubble's text.
+    if other_text_boxes:
+        for ob in other_text_boxes:
+            if (
+                int(ob[0]) == tx1
+                and int(ob[1]) == ty1
+                and int(ob[2]) == tx2
+                and int(ob[3]) == ty2
+            ):
+                continue
+            # Do not carve out vertically stacked sibling lines that belong inside the same bubble
+            ob_x1, ob_y1, ob_x2, ob_y2 = int(ob[0]), int(ob[1]), int(ob[2]), int(ob[3])
+            horiz_ov = min(tx2, ob_x2) - max(tx1, ob_x1)
+            vert_gap = max(ob_y1 - ty2, ty1 - ob_y2)
+            min_w = max(1, min(tx2 - tx1, ob_x2 - ob_x1))
+            min_h = max(1, min(ty2 - ty1, ob_y2 - ob_y1))
+            if horiz_ov >= 0.35 * min_w and vert_gap <= int(1.1 * min_h):
+                continue
+            cx1 = max(0, min(rw, ob_x1 - rx1 - 8))
+            cy1 = max(0, min(rh, ob_y1 - ry1 - 8))
+            cx2 = max(0, min(rw, ob_x2 - rx1 + 8))
+            cy2 = max(0, min(rh, ob_y2 - ry1 + 8))
+            if cx2 > cx1 and cy2 > cy1:
+                open_filled[cy1:cy2, cx1:cx2] = 0
     _, open_labels, _, _ = cv2.connectedComponentsWithStats(open_filled, connectivity=4)
     tb_lbls = open_labels[local_ty1:local_ty2, local_tx1:local_tx2]
     tb_nz = tb_lbls[tb_lbls > 0]

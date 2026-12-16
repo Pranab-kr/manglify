@@ -410,154 +410,191 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
         }}
       >
         {!isComparing &&
-          computedPages.map((pageOverlay) => (
-            <div
-              key={pageOverlay.sourceId}
-              data-page-overlay={pageOverlay.sourceId}
-              style={{
-                position: "fixed",
-                left: `${pageOverlay.elementRect.x}px`,
-                top: `${pageOverlay.elementRect.y}px`,
-                width: `${pageOverlay.elementRect.width}px`,
-                height: `${pageOverlay.elementRect.height}px`,
-                pointerEvents: "none",
-              }}
-            >
-              {pageOverlay.plan.items.map((item) => {
-                if (!item.renderOverlay && !props.inspectMode) {
-                  return null;
-                }
-                const isSelected =
-                  selectedRegionKey?.sourceId === pageOverlay.sourceId &&
-                  selectedRegionKey?.regionId === item.id;
+          computedPages.map((pageOverlay) => {
+            // Two-pass stacking per page: render ALL bubble fills/patches first (zIndex 1),
+            // then ALL bubble text/inspect layers on top (zIndex 2+) with transparent background
+            // for filled bubbles so a neighboring white fill can NEVER mask another bubble's text.
+            const fillLayerNodes = pageOverlay.plan.items.map((item) => {
+              if (!item.renderOverlay) {
+                return null;
+              }
+              const patchNode = item.transientPatch ? (
+                <img
+                  data-testid="region-patch"
+                  alt=""
+                  src={`data:image/webp;base64,${item.transientPatch.webpBase64}`}
+                  style={{
+                    position: "absolute",
+                    zIndex: 1,
+                    left: `${item.transientPatch.boundsPx.x}px`,
+                    top: `${item.transientPatch.boundsPx.y}px`,
+                    width: `${item.transientPatch.boundsPx.width}px`,
+                    height: `${item.transientPatch.boundsPx.height}px`,
+                    pointerEvents: "none",
+                  }}
+                />
+              ) : null;
 
-                if (!item.renderOverlay) {
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      data-region-id={item.id}
-                      aria-label={`Untranslated or failed region ${item.sourceText}`}
-                      onClick={() => handleSelectRegionItem(pageOverlay.sourceId, item)}
-                      style={{
-                        position: "absolute",
-                        left: `${item.textBoxPx.x}px`,
-                        top: `${item.textBoxPx.y}px`,
-                        width: `${item.textBoxPx.width}px`,
-                        height: `${item.textBoxPx.height}px`,
-                        border: "1px dashed #f59e0b",
-                        background: "transparent",
-                        pointerEvents: props.inspectMode ? "auto" : "none",
-                        cursor: props.inspectMode ? "pointer" : "default",
-                      }}
-                    />
-                  );
-                }
+              if (item.mode !== "bubble" || !item.fillHex || item.transientPatch) {
+                return patchNode ? (
+                  <React.Fragment key={`fill-${item.id}`}>{patchNode}</React.Fragment>
+                ) : null;
+              }
 
-                const bubbleStyle: React.CSSProperties = {
-                  position: "absolute",
-                  boxSizing: "border-box",
-                  display: "flex",
-                  flexDirection: "column",
-                  justifyContent: "center",
-                  overflow: "hidden",
-                  borderRadius: "6px",
-                  fontWeight: 700,
-                  userSelect: "text",
-                  left: `${item.boxPx.x}px`,
-                  top: `${item.boxPx.y}px`,
-                  width: `${item.boxPx.width}px`,
-                  height: `${item.boxPx.height}px`,
-                  background: item.transientPatch
-                    ? "transparent"
-                    : item.mode === "bubble" && item.fillHex
-                      ? item.fillHex
-                      : "rgba(15, 23, 42, 0.92)",
-                  color: item.inkHex,
-                  fontFamily: item.fontFamily,
-                  fontSize: `${item.fontSizePx}px`,
-                  lineHeight: `${item.lineHeightPx}px`,
-                  textAlign: item.align,
-                  padding: "2px 4px",
-                  border: "none",
-                  pointerEvents: props.inspectMode ? "auto" : "none",
-                  cursor: props.inspectMode ? "pointer" : "default",
-                };
-                const joinedLines = item.lines.join("\n");
-                const patchNode = item.transientPatch ? (
-                  <img
-                    data-testid="region-patch"
-                    alt=""
-                    src={`data:image/webp;base64,${item.transientPatch.webpBase64}`}
+              const textCoverPadPx = 2;
+              const coverLeft = Math.max(0, item.textBoxPx.x - textCoverPadPx);
+              const coverTop = Math.max(0, item.textBoxPx.y - textCoverPadPx);
+              return (
+                <React.Fragment key={`fill-${item.id}`}>
+                  <div
+                    data-bubble-fill="true"
+                    data-bubble-fill-for={item.id}
+                    aria-hidden="true"
                     style={{
                       position: "absolute",
-                      left: `${item.transientPatch.boundsPx.x}px`,
-                      top: `${item.transientPatch.boundsPx.y}px`,
-                      width: `${item.transientPatch.boundsPx.width}px`,
-                      height: `${item.transientPatch.boundsPx.height}px`,
+                      zIndex: 1,
+                      left: `${coverLeft}px`,
+                      top: `${coverTop}px`,
+                      width: `${item.textBoxPx.width + textCoverPadPx * 2}px`,
+                      height: `${item.textBoxPx.height + textCoverPadPx * 2}px`,
+                      background: item.fillHex,
+                      borderRadius: "6px",
                       pointerEvents: "none",
                     }}
                   />
-                ) : null;
-                const textCoverPadPx = 2;
-                const coverLeft = Math.max(0, item.textBoxPx.x - textCoverPadPx);
-                const coverTop = Math.max(0, item.textBoxPx.y - textCoverPadPx);
-                const textCoverNode =
-                  item.mode === "bubble" && item.fillHex && !item.transientPatch ? (
-                    <div
-                      aria-hidden="true"
-                      style={{
-                        position: "absolute",
-                        left: `${coverLeft}px`,
-                        top: `${coverTop}px`,
-                        width: `${item.textBoxPx.width + textCoverPadPx * 2}px`,
-                        height: `${item.textBoxPx.height + textCoverPadPx * 2}px`,
-                        background: item.fillHex,
-                        borderRadius: "6px",
-                        pointerEvents: "none",
-                      }}
-                    />
-                  ) : null;
+                  <div
+                    data-bubble-fill="true"
+                    data-bubble-fill-box-for={item.id}
+                    aria-hidden="true"
+                    style={{
+                      position: "absolute",
+                      zIndex: 1,
+                      left: `${item.boxPx.x}px`,
+                      top: `${item.boxPx.y}px`,
+                      width: `${item.boxPx.width}px`,
+                      height: `${item.boxPx.height}px`,
+                      background: item.fillHex,
+                      borderRadius: "6px",
+                      pointerEvents: "none",
+                    }}
+                  />
+                </React.Fragment>
+              );
+            });
 
-                if (props.inspectMode) {
-                  return (
-                    <React.Fragment key={item.id}>
-                      {patchNode}
-                      {textCoverNode}
-                      <button
-                        type="button"
-                        data-region-id={item.id}
-                        data-mode={item.mode}
-                        data-selected={String(isSelected)}
-                        aria-label={`Inspect translated bubble: ${item.translatedText ?? ""}`}
-                        className="manglify-overlay-bubble"
-                        onClick={() => handleSelectRegionItem(pageOverlay.sourceId, item)}
-                        style={bubbleStyle}
-                      >
-                        <span style={{ whiteSpace: "pre" }}>{joinedLines}</span>
-                      </button>
-                    </React.Fragment>
-                  );
-                }
+            const textLayerNodes = pageOverlay.plan.items.map((item) => {
+              if (!item.renderOverlay && !props.inspectMode) {
+                return null;
+              }
+              const isSelected =
+                selectedRegionKey?.sourceId === pageOverlay.sourceId &&
+                selectedRegionKey?.regionId === item.id;
 
+              if (!item.renderOverlay) {
                 return (
-                  <React.Fragment key={item.id}>
-                    {patchNode}
-                    {textCoverNode}
-                    <div
-                      data-region-id={item.id}
-                      data-mode={item.mode}
-                      data-selected={String(isSelected)}
-                      className="manglify-overlay-bubble"
-                      style={bubbleStyle}
-                    >
-                      <span style={{ whiteSpace: "pre" }}>{joinedLines}</span>
-                    </div>
-                  </React.Fragment>
+                  <button
+                    key={item.id}
+                    type="button"
+                    data-region-id={item.id}
+                    aria-label={`Untranslated or failed region ${item.sourceText}`}
+                    onClick={() => handleSelectRegionItem(pageOverlay.sourceId, item)}
+                    style={{
+                      position: "absolute",
+                      zIndex: isSelected ? 3 : 2,
+                      left: `${item.textBoxPx.x}px`,
+                      top: `${item.textBoxPx.y}px`,
+                      width: `${item.textBoxPx.width}px`,
+                      height: `${item.textBoxPx.height}px`,
+                      border: "1px dashed #f59e0b",
+                      background: "transparent",
+                      pointerEvents: props.inspectMode ? "auto" : "none",
+                      cursor: props.inspectMode ? "pointer" : "default",
+                    }}
+                  />
                 );
-              })}
-            </div>
-          ))}
+              }
+
+              const hasSeparateFill =
+                item.transientPatch !== undefined ||
+                (item.mode === "bubble" && Boolean(item.fillHex));
+              const bubbleStyle: React.CSSProperties = {
+                position: "absolute",
+                zIndex: isSelected ? 3 : 2,
+                boxSizing: "border-box",
+                display: "flex",
+                flexDirection: "column",
+                justifyContent: "center",
+                overflow: "hidden",
+                borderRadius: "6px",
+                fontWeight: 700,
+                userSelect: "text",
+                left: `${item.boxPx.x}px`,
+                top: `${item.boxPx.y}px`,
+                width: `${item.boxPx.width}px`,
+                height: `${item.boxPx.height}px`,
+                background: hasSeparateFill ? "transparent" : "rgba(15, 23, 42, 0.92)",
+                color: item.inkHex,
+                fontFamily: item.fontFamily,
+                fontSize: `${item.fontSizePx}px`,
+                lineHeight: `${item.lineHeightPx}px`,
+                textAlign: item.align,
+                padding: "2px 4px",
+                border: "none",
+                pointerEvents: props.inspectMode ? "auto" : "none",
+                cursor: props.inspectMode ? "pointer" : "default",
+              };
+              const joinedLines = item.lines.join("\n");
+
+              if (props.inspectMode) {
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    data-region-id={item.id}
+                    data-mode={item.mode}
+                    data-selected={String(isSelected)}
+                    aria-label={`Inspect translated bubble: ${item.translatedText ?? ""}`}
+                    className="manglify-overlay-bubble"
+                    onClick={() => handleSelectRegionItem(pageOverlay.sourceId, item)}
+                    style={bubbleStyle}
+                  >
+                    <span style={{ whiteSpace: "pre" }}>{joinedLines}</span>
+                  </button>
+                );
+              }
+
+              return (
+                <div
+                  key={item.id}
+                  data-region-id={item.id}
+                  data-mode={item.mode}
+                  data-selected={String(isSelected)}
+                  className="manglify-overlay-bubble"
+                  style={bubbleStyle}
+                >
+                  <span style={{ whiteSpace: "pre" }}>{joinedLines}</span>
+                </div>
+              );
+            });
+
+            return (
+              <div
+                key={pageOverlay.sourceId}
+                data-page-overlay={pageOverlay.sourceId}
+                style={{
+                  position: "fixed",
+                  left: `${pageOverlay.elementRect.x}px`,
+                  top: `${pageOverlay.elementRect.y}px`,
+                  width: `${pageOverlay.elementRect.width}px`,
+                  height: `${pageOverlay.elementRect.height}px`,
+                  pointerEvents: "none",
+                }}
+              >
+                {fillLayerNodes}
+                {textLayerNodes}
+              </div>
+            );
+          })}
       </div>
 
       {/* Accessible Manual Region Selection Box */}

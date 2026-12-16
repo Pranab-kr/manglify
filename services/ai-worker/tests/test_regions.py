@@ -722,6 +722,72 @@ def test_open_bottom_curved_speech_bubble_encloses_without_dark_caption_box() ->
     assert len(grp.detections) == 3
 
 
+def test_peach_skin_text_never_gets_pass3b_fill_and_close_bubbles_never_overlap() -> None:
+    """Peach skin never gets white-bubble fill, and close bubbles never overlap neighbor text."""
+    from app.pipeline.association import group_detections
+    from app.pipeline.slicer import TileDetection
+
+    # Case 1: Text over pale peach skin surrounded by dark hair/shadows -> MUST stay unenclosed
+    img_skin = Image.new("RGB", (760, 900), (255, 232, 218))
+    d_skin = ImageDraw.Draw(img_skin)
+    d_skin.rectangle((0, 0, 760, 140), fill=(95, 55, 50))
+    d_skin.rectangle((0, 0, 130, 900), fill=(95, 55, 50))
+    d_skin.rectangle((560, 0, 760, 900), fill=(95, 55, 50))
+    font = _load_cjk_or_default_font(26)
+    d_skin.text((270, 260), "- SONG", font=font, fill=(20, 20, 20))
+    skin_groups = group_detections(
+        np.asarray(img_skin),
+        [TileDetection(box=(265, 255, 400, 295), poly=None, score=0.92, tile_idx=0)],
+        "vertical-strip",
+    )
+    assert len(skin_groups) == 1
+    assert skin_groups[0].enclosed is False
+    assert skin_groups[0].fill_hex is None
+
+    # Case 2: Two close open-bottom white bubbles -> neither inner_box may overlap the other's text
+    img_close = Image.new("RGB", (760, 900), (255, 255, 255))
+    d_close = ImageDraw.Draw(img_close)
+    d_close.ellipse((40, 220, 290, 520), fill=(255, 255, 255), outline=(18, 18, 18), width=3)
+    d_close.rectangle((30, 380, 300, 540), fill=(255, 255, 255))
+    d_close.ellipse((305, 220, 680, 520), fill=(255, 255, 255), outline=(18, 18, 18), width=3)
+    d_close.rectangle((295, 380, 690, 540), fill=(255, 255, 255))
+    d_close.text((100, 310), "I CAN'T", font=font, fill=(18, 18, 18))
+    d_close.text((380, 310), "JUST BECAUSE HE", font=font, fill=(18, 18, 18))
+    close_dets = [
+        TileDetection(box=(95, 305, 220, 345), poly=None, score=0.95, tile_idx=0),
+        TileDetection(box=(375, 305, 620, 345), poly=None, score=0.95, tile_idx=0),
+    ]
+    close_groups = group_detections(np.asarray(img_close), close_dets, "vertical-strip")
+    assert len(close_groups) == 2
+    g0, g1 = sorted(close_groups, key=lambda g: g.text_box[0])
+    if g0.inner_box is not None:
+        assert g0.inner_box[2] <= g1.text_box[0]
+    if g1.inner_box is not None:
+        assert g1.inner_box[0] >= g0.text_box[2]
+
+
+def test_white_text_on_solid_black_background_groups_into_single_multiline_block() -> None:
+    """Stacked white text lines on a solid black background group into one coherent block."""
+    from app.pipeline.association import group_detections
+    from app.pipeline.slicer import TileDetection
+
+    img = Image.new("RGB", (760, 600), (0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    font = _load_cjk_or_default_font(28)
+    draw.text((220, 180), "NO HABIA NADA", font=font, fill=(245, 245, 245))
+    draw.text((210, 232), "COMO ESTUDIAR", font=font, fill=(245, 245, 245))
+    draw.text((185, 284), "PARA DISTRAERME.", font=font, fill=(245, 245, 245))
+
+    dets = [
+        TileDetection(box=(215, 176, 470, 218), poly=None, score=0.95, tile_idx=0),
+        TileDetection(box=(205, 228, 480, 270), poly=None, score=0.95, tile_idx=0),
+        TileDetection(box=(180, 280, 520, 322), poly=None, score=0.95, tile_idx=0),
+    ]
+    groups = group_detections(np.asarray(img), dets, "vertical-strip")
+    assert len(groups) == 1
+    assert len(groups[0].detections) == 3
+
+
 def test_normalized_upright_coordinates_strict_bounds() -> None:
     """Normalized boxes satisfy 0<=x,y, width>0, height>0, x+width<=1, y+height<=1."""
     from app.pipeline.association import normalize_pixel_box

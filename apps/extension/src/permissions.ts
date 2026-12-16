@@ -59,7 +59,7 @@ const STORAGE_HISTORY_KEY = "manglify:reading_history:v1";
 const STORAGE_METRICS_KEY = "manglify:chapter_metrics:v1";
 
 const DEFAULT_OCR_WORKER_URL = "http://127.0.0.1:8000";
-const DEFAULT_OCR_PIPELINE_VERSION = "2.4.0";
+const DEFAULT_OCR_PIPELINE_VERSION = "2.5.0";
 const DEFAULT_MAX_IMAGE_RESPONSE_BYTES = 16 * 1024 * 1024;
 const ALLOWED_IMAGE_MIMES = new Set([
   "image/png",

@@ -76,6 +76,7 @@ export default defineContentScript({
     }
 
     let currentSession: ActiveTabSession = bootstrapRes.session;
+    let currentDocumentUrl = `${window.location.origin}${window.location.pathname}${window.location.search}`;
     const initialIntent = currentSession.pendingIntent;
     let lastAutoTranslatedGen = initialIntent?.autoTranslate ? currentSession.generation : -1;
     let sourceLang: SourceLanguage = bootstrapRes.sitePreference.sourceLang;
@@ -213,6 +214,53 @@ export default defineContentScript({
       return ids;
     }
 
+    let inFlightResyncPromise: Promise<boolean> | null = null;
+
+    async function resyncSessionForCurrentPage(): Promise<boolean> {
+      if (destroyed || contextInvalidated) return false;
+      if (inFlightResyncPromise) {
+        return await inFlightResyncPromise;
+      }
+      inFlightResyncPromise = (async () => {
+        const res = await sendExtensionMessage({
+          type: "content:bootstrap",
+          origin: window.location.origin,
+        });
+        if (!res.ok) {
+          if (res.code === "context_invalidated") {
+            handleContextInvalidated(res.message);
+          }
+          return false;
+        }
+        if (res.kind !== "tabState") return false;
+        const nextDocUrl = `${window.location.origin}${window.location.pathname}${window.location.search}`;
+        const sameDocument = nextDocUrl === currentDocumentUrl;
+        currentDocumentUrl = nextDocUrl;
+        currentSession = res.session;
+        if (sameDocument) {
+          // Keep already-translated panels visible on the same page after a session resync
+          for (const [id, entry] of resultsBySourceId.entries()) {
+            resultsBySourceId.set(id, {
+              ...entry,
+              generation: currentSession.generation,
+            });
+          }
+        } else {
+          resultsBySourceId.clear();
+          sessionDetectedLang = null;
+        }
+        scanner.scanNow();
+        await lastRegisterPromise;
+        render();
+        return true;
+      })();
+      try {
+        return await inFlightResyncPromise;
+      } finally {
+        inFlightResyncPromise = null;
+      }
+    }
+
     function computeChapterProgress(): ChapterProgressSummary | null {
       return computeChapterProgressSummary({
         descriptors: latestDescriptors,
@@ -313,8 +361,8 @@ export default defineContentScript({
           options.priority ??
           (options.manual || isDescriptorVisible(target, el) ? "visible" : "background");
 
-        const res = await sendExtensionMessage({
-          type: "content:startTranslation",
+        const buildStartTranslationMessage = () => ({
+          type: "content:startTranslation" as const,
           generation: currentSession.generation,
           scope,
           imageId: target.id,
@@ -336,6 +384,20 @@ export default defineContentScript({
           cleaning,
           priority: effectivePriority,
         });
+
+        let res = await sendExtensionMessage(buildStartTranslationMessage());
+        if (
+          !res.ok &&
+          (res.code === "stale_generation" || res.code === "stale_session") &&
+          !destroyed &&
+          !contextInvalidated &&
+          options.token === runToken
+        ) {
+          const resynced = await resyncSessionForCurrentPage();
+          if (resynced && !destroyed && !contextInvalidated && options.token === runToken) {
+            res = await sendExtensionMessage(buildStartTranslationMessage());
+          }
+        }
 
         if (!res.ok && res.code === "context_invalidated") {
           handleContextInvalidated(res.message);
@@ -509,9 +571,17 @@ export default defineContentScript({
 
     async function runTranslate(): Promise<void> {
       if (destroyed || contextInvalidated) return;
+      const hadStaleSession =
+        errorNotice?.code === "stale_generation" ||
+        errorNotice?.code === "stale_session" ||
+        errorNotice?.code === "tab_not_activated";
       errorNotice = null;
       chapterCancelled = false;
       chapterPausedMessage = undefined;
+      if (hadStaleSession) {
+        await resyncSessionForCurrentPage();
+        if (destroyed || contextInvalidated) return;
+      }
       const token = ++runToken;
       inFlightSourceIds.clear();
 
@@ -716,6 +786,10 @@ export default defineContentScript({
         },
         onRetryFailed: () => {
           if (destroyed || contextInvalidated) return;
+          const hadStaleSession =
+            errorNotice?.code === "stale_generation" ||
+            errorNotice?.code === "stale_session" ||
+            errorNotice?.code === "tab_not_activated";
           errorNotice = null;
           chapterCancelled = false;
           chapterPausedMessage = undefined;
@@ -724,6 +798,16 @@ export default defineContentScript({
           clearPendingRetryTimers();
           if (scope !== "region") {
             autoScrollTranslate = true;
+          }
+          if (hadStaleSession) {
+            void resyncSessionForCurrentPage().then(() => {
+              if (destroyed || contextInvalidated) return;
+              scanner.scanNow();
+              render();
+              pumpChapterQueue();
+            });
+            render();
+            return;
           }
           scanner.scanNow();
           render();
@@ -1010,6 +1094,10 @@ export default defineContentScript({
             handleContextInvalidated(res.message);
             return;
           }
+          if (!res.ok && (res.code === "stale_generation" || res.code === "stale_session")) {
+            void resyncSessionForCurrentPage();
+            return;
+          }
           if (autoScrollTranslate && scope !== "region") {
             scheduleAutoScrollPump(100);
           }
@@ -1033,6 +1121,7 @@ export default defineContentScript({
         }
       },
       onSpaNavigation: () => {
+        currentDocumentUrl = `${window.location.origin}${window.location.pathname}${window.location.search}`;
         runToken += 1;
         sessionDetectedLang = null;
         resultsBySourceId.clear();
@@ -1179,14 +1268,28 @@ export default defineContentScript({
         const generationChanged = payload.session.generation !== currentSession.generation;
         const sameGenAlreadyRan =
           payload.session.generation === lastAutoTranslatedGen && payload.autoTranslate;
+        const nextDocUrl = `${window.location.origin}${window.location.pathname}${window.location.search}`;
+        const sameDocument = nextDocUrl === currentDocumentUrl;
+        currentDocumentUrl = nextDocUrl;
         currentSession = payload.session;
         if (generationChanged) {
           runToken += 1;
-          sessionDetectedLang = null;
           inFlightSourceIds.clear();
           failedSourceIds.clear();
           chapterCancelled = false;
           chapterPausedMessage = undefined;
+          errorNotice = null;
+          if (sameDocument) {
+            for (const [id, entry] of resultsBySourceId.entries()) {
+              resultsBySourceId.set(id, {
+                ...entry,
+                generation: currentSession.generation,
+              });
+            }
+          } else {
+            sessionDetectedLang = null;
+            resultsBySourceId.clear();
+          }
         }
         if (payload.scope) scope = payload.scope;
         if (payload.openInspect !== undefined) inspectMode = payload.openInspect;

@@ -57,7 +57,7 @@ export interface BlockedConnectionDiagnosis {
 }
 
 export const DEFAULT_WEB_WORKER_URL = "http://127.0.0.1:8000";
-export const DEFAULT_OCR_PIPELINE_VERSION = "2.4.0";
+export const DEFAULT_OCR_PIPELINE_VERSION = "2.5.0";
 
 export function inferRouteFromBaseUrl(rawUrl: string): ProviderRoute {
   try {

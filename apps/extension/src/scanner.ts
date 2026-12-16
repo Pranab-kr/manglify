@@ -514,13 +514,24 @@ export interface ReaderScannerOptions extends CandidateFilterOptions {
   onSpaNavigation?: ((newHref: string) => void) | undefined;
 }
 
+function normalizeRouteKey(rawHref: string): string {
+  if (!rawHref) return "";
+  try {
+    const parsed = new URL(rawHref);
+    const hashRoute = parsed.hash.startsWith("#/") ? parsed.hash : "";
+    return `${parsed.origin}${parsed.pathname}${parsed.search}${hashRoute}`;
+  } catch {
+    return rawHref;
+  }
+}
+
 export class ReaderScanner {
   private readonly root: Document | HTMLElement;
   private readonly options: ReaderScannerOptions;
   private readonly idByElement = new WeakMap<HTMLElement, { id: string; url: string }>();
   private readonly elementsById = new Map<string, HTMLElement>();
   private nextId = 1;
-  private lastHref = globalThis.location?.href ?? "";
+  private lastRouteKey = normalizeRouteKey(globalThis.location?.href ?? "");
   private mutationObserver: MutationObserver | null = null;
   private intersectionObserver: IntersectionObserver | null = null;
   private destroyed = false;
@@ -532,8 +543,9 @@ export class ReaderScanner {
 
   private readonly onRouteChange = (): void => {
     const nextHref = globalThis.location?.href ?? "";
-    if (nextHref && nextHref !== this.lastHref) {
-      this.lastHref = nextHref;
+    const nextKey = normalizeRouteKey(nextHref);
+    if (nextKey && nextKey !== this.lastRouteKey) {
+      this.lastRouteKey = nextKey;
       this.elementsById.clear();
       this.options.onSpaNavigation?.(nextHref);
     }
@@ -567,8 +579,9 @@ export class ReaderScanner {
     }
 
     const currentHref = globalThis.location?.href ?? "";
-    if (currentHref && currentHref !== this.lastHref) {
-      this.lastHref = currentHref;
+    const currentRouteKey = normalizeRouteKey(currentHref);
+    if (currentRouteKey && currentRouteKey !== this.lastRouteKey) {
+      this.lastRouteKey = currentRouteKey;
       this.elementsById.clear();
       this.options.onSpaNavigation?.(currentHref);
     }

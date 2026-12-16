@@ -108,6 +108,17 @@ function sessionKey(tabId: number, frameId = 0): string {
   return `${tabId}:${frameId}`;
 }
 
+function normalizeDocumentUrl(rawUrl: string | undefined): string | null {
+  if (!rawUrl) return null;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return `${parsed.origin}${parsed.pathname}${parsed.search}`;
+  } catch {
+    return null;
+  }
+}
+
 function sourceStateKey(
   tabId: number,
   frameId: number,
@@ -172,6 +183,7 @@ export class BackgroundOrchestrator {
 
   private readonly sessions = new Map<string, ActiveTabSession>();
   private readonly nextGenerationByTabFrame = new Map<string, number>();
+  private readonly lastDocumentUrlByTab = new Map<number, string>();
   private readonly registeredImages = new Map<string, Map<string, RegisteredImageDescriptor>>();
   private readonly inFlightJobs = new Map<string, InFlightJob>();
   private readonly pendingVisibleCaptures = new Map<string, PendingVisibleCapture>();
@@ -464,7 +476,17 @@ export class BackgroundOrchestrator {
     changeInfo: { url?: string; status?: string },
     tabUrl?: string,
   ): Promise<void> {
-    if (changeInfo.url || changeInfo.status === "loading") {
+    const effectiveUrl = changeInfo.url ?? tabUrl;
+    const nextDocUrl = normalizeDocumentUrl(effectiveUrl);
+    const prevDocUrl = this.lastDocumentUrlByTab.get(tabId);
+    const isHashOnlyUrlChange =
+      Boolean(changeInfo.url) &&
+      changeInfo.status !== "loading" &&
+      nextDocUrl !== null &&
+      prevDocUrl !== undefined &&
+      nextDocUrl === prevDocUrl;
+
+    if (changeInfo.status === "loading" || (Boolean(changeInfo.url) && !isHashOnlyUrlChange)) {
       await this.cancelTabJobs(tabId, undefined, "Tab navigated away.");
       for (const [key, session] of this.sessions.entries()) {
         if (session.tabId !== tabId) continue;
@@ -495,18 +517,30 @@ export class BackgroundOrchestrator {
       }
     }
 
-    const effectiveUrl = changeInfo.url ?? tabUrl;
+    if (nextDocUrl) {
+      this.lastDocumentUrlByTab.set(tabId, nextDocUrl);
+    }
+
     if (changeInfo.status === "complete" && effectiveUrl) {
       try {
         const origin = normalizeOrigin(effectiveUrl);
-        if (this.shouldAutoActivateOnNavigation(origin)) {
+        const existingSession = this.sessions.get(sessionKey(tabId, 0));
+        const alreadyActiveSameDocument =
+          existingSession !== undefined &&
+          existingSession.origin === origin &&
+          nextDocUrl !== null &&
+          (prevDocUrl === undefined || prevDocUrl === nextDocUrl);
+        if (!alreadyActiveSameDocument && this.shouldAutoActivateOnNavigation(origin)) {
           const browserAllowed = await this.registry.hasBrowserHostPermission(origin);
           if (browserAllowed) {
-            await this.activateTab(tabId, {
+            const session = await this.activateTab(tabId, {
               origin,
               activatedBy: "persistent_opt_in",
               injectScript: true,
             });
+            await this.browserApi.tabs
+              .sendMessage?.(tabId, { type: "bg:sessionActivated", session }, { frameId: 0 })
+              .catch(() => undefined);
           }
         }
       } catch {
@@ -516,6 +550,7 @@ export class BackgroundOrchestrator {
   }
 
   async onTabRemoved(tabId: number): Promise<void> {
+    this.lastDocumentUrlByTab.delete(tabId);
     await this.cancelTabJobs(tabId, undefined, "Tab closed.");
     for (const [key, session] of this.sessions.entries()) {
       if (session.tabId !== tabId) continue;
@@ -1435,6 +1470,10 @@ export class BackgroundOrchestrator {
         };
       }
       const response = this.buildTabStateResponse(existingSession);
+      const docUrl = normalizeDocumentUrl(sender.tab?.url ?? sender.url);
+      if (docUrl) {
+        this.lastDocumentUrlByTab.set(tabId, docUrl);
+      }
       // Consume one-shot pending activation intent once bootstrapped by fresh content script
       delete existingSession.pendingIntent;
       return response;

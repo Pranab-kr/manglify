@@ -401,4 +401,101 @@ describe("Shadow DOM overlay, pointer passthrough, compare, edit precedence, and
     });
     expect(onRetryFailed).toHaveBeenCalledTimes(1);
   });
+
+  it("renders all bubble fills behind all bubble text layers so close bubbles never mask neighbor text", async () => {
+    const img = document.getElementById("target-img") as HTMLImageElement;
+    const mounted = mountOverlayShadowDom({
+      stylesheetUrl: "chrome-extension://test/content-scripts/content.css",
+    });
+    hostEl = mounted.host;
+    root = createRoot(mounted.mountNode);
+
+    const closeRegions: PageRegionResult[] = [
+      {
+        id: "img-1::b1",
+        workerRegionId: "b1",
+        sourceId: "img-1",
+        generation: 1,
+        orderIndex: 0,
+        kind: "speech",
+        vertical: false,
+        textBox: { x: 0.1, y: 0.2, width: 0.28, height: 0.12 },
+        innerBox: { x: 0.08, y: 0.18, width: 0.34, height: 0.16 },
+        fillHex: "#FFFFFF",
+        sourceText: "最初",
+        effectiveSourceText: "最初",
+        confidence: 0.95,
+        translatedText: "First bubble text",
+        status: "translated",
+        providerId: "ollama",
+        model: "qwen2.5:7b",
+      },
+      {
+        id: "img-1::b2",
+        workerRegionId: "b2",
+        sourceId: "img-1",
+        generation: 1,
+        orderIndex: 1,
+        kind: "speech",
+        vertical: false,
+        textBox: { x: 0.36, y: 0.2, width: 0.28, height: 0.12 },
+        innerBox: { x: 0.32, y: 0.18, width: 0.36, height: 0.16 },
+        fillHex: "#FFFFFF",
+        sourceText: "次",
+        effectiveSourceText: "次",
+        confidence: 0.95,
+        translatedText: "Second bubble text",
+        status: "translated",
+        providerId: "ollama",
+        model: "qwen2.5:7b",
+      },
+    ];
+
+    await act(async () => {
+      root?.render(
+        mounted.renderElement({
+          origin: "https://reader.example",
+          sourceLang: "ko",
+          readingDirection: "vertical-strip",
+          scope: "chapter",
+          showSfx: false,
+          compareOriginal: false,
+          inspectMode: false,
+          drawerOpen: false,
+          fabPosition: { x: 100, y: 120 },
+          progress: null,
+          pages: [
+            {
+              sourceId: "img-1",
+              generation: 1,
+              element: img,
+              sourceSize: { width: 800, height: 1200 },
+              regions: closeRegions,
+            },
+          ],
+          onTranslate: vi.fn(),
+          onCancel: vi.fn(),
+          onRetryRegion: vi.fn(),
+          onApplyEnglishEdit: vi.fn(),
+          onApplyOcrEdit: vi.fn(),
+          onChangeProps: vi.fn(),
+          onSaveFabPosition: vi.fn(),
+          onRequestVisibleCapture: vi.fn(),
+          onConfirmVisibleCapture: vi.fn(),
+          onRetryInterruptedJob: vi.fn(),
+        }),
+      );
+    });
+
+    const shadow = mounted.host.shadowRoot;
+    if (!shadow) throw new Error("Expected shadowRoot");
+    const pageLayer = shadow.querySelector('[data-page-overlay="img-1"]') as HTMLElement;
+    const b1Text = pageLayer.querySelector('[data-region-id="img-1::b1"]') as HTMLElement;
+    const b2Text = pageLayer.querySelector('[data-region-id="img-1::b2"]') as HTMLElement;
+    expect(b1Text.style.background).toBe("transparent");
+    expect(b2Text.style.background).toBe("transparent");
+    expect(Number(b1Text.style.zIndex)).toBeGreaterThan(1);
+    const fillPatches = pageLayer.querySelectorAll('[data-bubble-fill="true"]');
+    expect(fillPatches.length).toBeGreaterThanOrEqual(2);
+  });
 });

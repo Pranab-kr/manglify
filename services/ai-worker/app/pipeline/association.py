@@ -232,8 +232,9 @@ def _is_borderless_multiline_pair(
         return False
     u_gray = cv2.cvtColor(u_patch, cv2.COLOR_RGB2GRAY)
     l_gray = cv2.cvtColor(l_patch, cv2.COLOR_RGB2GRAY)
-    bg_u = float(np.percentile(u_gray, 80))
-    bg_l = float(np.percentile(l_gray, 80))
+    # Median luma captures true background polarity for both dark-on-light and light-on-dark text
+    bg_u = float(np.percentile(u_gray, 50))
+    bg_l = float(np.percentile(l_gray, 50))
     if abs(bg_u - bg_l) > 30.0:
         return False
 
@@ -244,15 +245,61 @@ def _is_borderless_multiline_pair(
     if gy2 > gy1 + 1 and sx2 > sx1 + 4:
         gap_patch = rgb[gy1:gy2, sx1:sx2]
         gap_gray = cv2.cvtColor(gap_patch, cv2.COLOR_RGB2GRAY)
-        # Reject if any row in the gap has a dark border/divider line across >= 45% of width
-        dark_per_row = np.mean(gap_gray < 110, axis=1)
-        if float(np.max(dark_per_row)) >= 0.45:
-            return False
+        if bg_u >= 128.0 and bg_l >= 128.0:
+            # On light backgrounds, reject if any row in the gap has a dark border/divider line
+            dark_per_row = np.mean(gap_gray < 110, axis=1)
+            if float(np.max(dark_per_row)) >= 0.45:
+                return False
+        elif bg_u < 128.0 and bg_l < 128.0:
+            # On dark backgrounds (e.g. white text on solid black), reject bright divider lines
+            light_per_row = np.mean(gap_gray > 145, axis=1)
+            if float(np.max(light_per_row)) >= 0.45:
+                return False
         # Require clean uniform gap background (rejects textured/gradient artwork)
         if float(np.mean(np.std(gap_patch, axis=(0, 1)))) > 22.0:
             return False
 
     return True
+
+
+def _clamp_overlapping_inner_boxes(groups: list[GroupedRegion]) -> None:
+    """Trim any bubble's inner_box that encroaches on another distinct group's text_box."""
+    pad = 2
+    for i, grp in enumerate(groups):
+        if grp.inner_box is None:
+            continue
+        ax1, ay1, ax2, ay2 = grp.inner_box
+        tx1, ty1, tx2, ty2 = grp.text_box
+        t_area = float(max(1, (tx2 - tx1) * (ty2 - ty1)))
+        for j, other in enumerate(groups):
+            if i == j:
+                continue
+            bx1, by1, bx2, by2 = other.text_box
+            px1, py1, px2, py2 = bx1 - pad, by1 - pad, bx2 + pad, by2 + pad
+            if ax1 >= px2 or ax2 <= px1 or ay1 >= py2 or ay2 <= py1:
+                continue
+            candidates = (
+                (ax1, ay1, min(ax2, px1), ay2),
+                (max(ax1, px2), ay1, ax2, ay2),
+                (ax1, ay1, ax2, min(ay2, py1)),
+                (ax1, max(ay1, py2), ax2, ay2),
+            )
+            best: tuple[int, int, int, int] | None = None
+            best_key = (-1.0, -1)
+            for cx1, cy1, cx2, cy2 in candidates:
+                if cx2 - cx1 < 12 or cy2 - cy1 < 12:
+                    continue
+                ix1, iy1 = max(cx1, tx1), max(cy1, ty1)
+                ix2, iy2 = min(cx2, tx2), min(cy2, ty2)
+                cov = float(max(0, ix2 - ix1) * max(0, iy2 - iy1)) / t_area
+                area = (cx2 - cx1) * (cy2 - cy1)
+                key = (round(cov, 2), area)
+                if key > best_key:
+                    best_key = key
+                    best = (cx1, cy1, cx2, cy2)
+            if best is not None and best_key[0] >= 0.45:
+                ax1, ay1, ax2, ay2 = best
+        grp.inner_box = (ax1, ay1, ax2, ay2)
 
 
 def _sort_groups(
@@ -419,4 +466,5 @@ def group_detections(
             )
         )
 
+    _clamp_overlapping_inner_boxes(groups)
     return _sort_groups(groups, img_w, img_h, reading_direction, panels)

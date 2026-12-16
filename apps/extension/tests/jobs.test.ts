@@ -1583,4 +1583,43 @@ describe("Extension job lifecycle, restart recovery, and paired PC routing", () 
     expect(total429s).toBe(0);
     expect(results.every((r) => r.status === "completed")).toBe(true);
   });
+
+  it("preserves active session on hash-only URL updates so chapter translation does not hit stale_generation", async () => {
+    const orchestrator = new BackgroundOrchestrator({
+      browserApi,
+      registry,
+      cacheStore,
+    });
+    await orchestrator.init();
+    const session = await orchestrator.activateTab(1, {
+      origin: "https://manga.example",
+      activatedBy: "action",
+      injectScript: false,
+    });
+
+    // Establish current document URL for tab 1
+    await orchestrator.onTabUpdated(1, { status: "complete" }, "https://manga.example/ch/13");
+    // Same-document hash update while scrolling must NOT invalidate session or bump generation
+    await orchestrator.onTabUpdated(
+      1,
+      { url: "https://manga.example/ch/13#panel-25" },
+      "https://manga.example/ch/13#panel-25",
+    );
+
+    const regRes = await orchestrator.handleRuntimeMessage(
+      {
+        type: "content:registerImages",
+        generation: session.generation,
+        origin: "https://manga.example",
+        images: [],
+      },
+      {
+        id: browserApi.runtimeId,
+        url: "https://manga.example/ch/13#panel-25",
+        tab: { id: 1, url: "https://manga.example/ch/13#panel-25", windowId: 1 },
+        frameId: 0,
+      },
+    );
+    expect(regRes.ok).toBe(true);
+  });
 });
