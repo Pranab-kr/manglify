@@ -588,4 +588,110 @@ describe("Shadow DOM overlay, pointer passthrough, compare, edit precedence, and
     // textCover must never shoot 300px below boxFill onto artwork
     expect(coverBottom).toBeLessThanOrEqual(boxBottom + 10);
   });
+
+  it("lets the user click-and-drag directly on the visible panel in Select Region mode to auto-translate", async () => {
+    const imgTop = document.createElement("img");
+    imgTop.src = "https://reader.example/p1.png";
+    imgTop.getBoundingClientRect = () => new DOMRect(0, -1600, 800, 1200);
+    Object.defineProperty(imgTop, "naturalWidth", { value: 800, configurable: true });
+    Object.defineProperty(imgTop, "naturalHeight", { value: 1200, configurable: true });
+    document.body.appendChild(imgTop);
+
+    const imgVisible = document.createElement("img");
+    imgVisible.src = "https://reader.example/p2.png";
+    imgVisible.getBoundingClientRect = () => new DOMRect(100, 50, 800, 1000);
+    Object.defineProperty(imgVisible, "naturalWidth", { value: 800, configurable: true });
+    Object.defineProperty(imgVisible, "naturalHeight", { value: 1000, configurable: true });
+    document.body.appendChild(imgVisible);
+
+    const mounted = mountOverlayShadowDom({
+      stylesheetUrl: "chrome-extension://test/content-scripts/content.css",
+    });
+    hostEl = mounted.host;
+    root = createRoot(mounted.mountNode);
+
+    const onTranslateRegionSelection = vi.fn();
+    await act(async () => {
+      root?.render(
+        mounted.renderElement({
+          origin: "https://reader.example",
+          sourceLang: "ko",
+          readingDirection: "vertical-strip",
+          scope: "region",
+          showSfx: false,
+          compareOriginal: false,
+          inspectMode: false,
+          drawerOpen: true,
+          fabPosition: { x: 20, y: 20 },
+          progress: null,
+          pages: [
+            {
+              sourceId: "img-top",
+              generation: 1,
+              element: imgTop,
+              sourceSize: { width: 800, height: 1200 },
+              regions: [],
+            },
+            {
+              sourceId: "img-visible",
+              generation: 1,
+              element: imgVisible,
+              sourceSize: { width: 800, height: 1000 },
+              regions: [],
+            },
+          ],
+          onTranslate: vi.fn(),
+          onCancel: vi.fn(),
+          onRetryRegion: vi.fn(),
+          onApplyEnglishEdit: vi.fn(),
+          onApplyOcrEdit: vi.fn(),
+          onChangeProps: vi.fn(),
+          onSaveFabPosition: vi.fn(),
+          onRequestVisibleCapture: vi.fn(),
+          onConfirmVisibleCapture: vi.fn(),
+          onRetryInterruptedJob: vi.fn(),
+          onTranslateRegionSelection,
+        }),
+      );
+    });
+
+    const shadow = mounted.host.shadowRoot;
+    if (!shadow) throw new Error("Expected shadowRoot");
+    const dragOverlay = shadow.querySelector('[data-testid="region-drag-overlay"]') as HTMLElement;
+    expect(dragOverlay).not.toBeNull();
+
+    // Drag a box from (260, 250) to (660, 550) over imgVisible (at x=100, y=50, 800x1000)
+    await act(async () => {
+      dragOverlay.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          bubbles: true,
+          clientX: 260,
+          clientY: 250,
+          pointerId: 1,
+        }),
+      );
+      dragOverlay.dispatchEvent(
+        new PointerEvent("pointermove", {
+          bubbles: true,
+          clientX: 660,
+          clientY: 550,
+          pointerId: 1,
+        }),
+      );
+      dragOverlay.dispatchEvent(
+        new PointerEvent("pointerup", { bubbles: true, clientX: 660, clientY: 550, pointerId: 1 }),
+      );
+    });
+
+    expect(onTranslateRegionSelection).toHaveBeenCalledTimes(1);
+    expect(onTranslateRegionSelection).toHaveBeenCalledWith({
+      sourceId: "img-visible",
+      cropBounds: {
+        x: 0.2,
+        y: 0.2,
+        width: 0.5,
+        height: 0.3,
+      },
+    });
+  });
 });

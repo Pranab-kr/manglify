@@ -52,6 +52,7 @@ export interface OverlayErrorNotice {
 export interface ChapterProgressSummary {
   total: number;
   completed: number;
+  emptyPanels?: { sourceId: string; number: number }[];
   pending: number;
   failed: number;
   status: "idle" | "running" | "completed" | "paused" | "cancelled";
@@ -111,6 +112,9 @@ export interface OverlayControllerProps {
   onRequestCdnPermission?: ((origin: string) => void) | undefined;
   onOpenOptions?: (() => void) | undefined;
   onDownloadChromePack?: ((lang: "ja" | "ko" | "zh") => void) | undefined;
+  onTranslateRegionSelection?:
+    | ((payload: { sourceId: string; cropBounds: Box }) => void)
+    | undefined;
 }
 
 export function clampFabPosition(
@@ -210,6 +214,7 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
     origY: number;
     moved: boolean;
   } | null>(null);
+  const [fineTune, setFineTune] = useState(false);
   const [draggingSelection, setDraggingSelection] = useState<{
     mode: "move" | "resize";
     startX: number;
@@ -218,6 +223,19 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
     pageWidth: number;
     pageHeight: number;
   } | null>(null);
+  const [regionDragRect, setRegionDragRect] = useState<{
+    startX: number;
+    startY: number;
+    currX: number;
+    currY: number;
+  } | null>(null);
+  const regionDragRef = useRef<{
+    startX: number;
+    startY: number;
+    currX: number;
+    currY: number;
+  } | null>(null);
+  const lastNonRegionScopeRef = useRef<"page" | "chapter">("chapter");
   const [liveFabPos, setLiveFabPos] = useState<{ x: number; y: number } | null>(null);
   const drawerRef = useRef<HTMLElement | null>(null);
   const fabRef = useRef<HTMLButtonElement | null>(null);
@@ -374,7 +392,49 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
     [selectionBox, props],
   );
 
-  const firstPage = props.pages[0];
+  useEffect(() => {
+    if (props.scope !== "region") {
+      setFineTune(false);
+      lastNonRegionScopeRef.current = props.scope;
+      regionDragRef.current = null;
+      setRegionDragRect(null);
+    }
+  }, [props.scope]);
+
+  useEffect(() => {
+    if (props.scope !== "region" || typeof window === "undefined") return;
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.key === "Escape") {
+        regionDragRef.current = null;
+        setRegionDragRect(null);
+        props.onChangeProps({ scope: lastNonRegionScopeRef.current });
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [props.scope, props.onChangeProps]);
+
+  const activeSelectionPage = useMemo(() => {
+    void layoutTick;
+    if (props.pages.length === 0) return undefined;
+    let bestPage = props.pages[0];
+    let bestVisibleOverlap = -1;
+    for (const page of props.pages) {
+      const r = page.element.getBoundingClientRect();
+      const visTop = Math.max(0, r.top);
+      const visBot = Math.min(viewportH, r.bottom);
+      const visLeft = Math.max(0, r.left);
+      const visRight = Math.min(viewportW, r.right);
+      const overlap = Math.max(0, visBot - visTop) * Math.max(0, visRight - visLeft);
+      if (overlap > bestVisibleOverlap) {
+        bestVisibleOverlap = overlap;
+        bestPage = page;
+      }
+    }
+    return bestPage;
+  }, [props.pages, layoutTick, viewportW, viewportH]);
+
+  const firstPage = activeSelectionPage;
   const computeSelectionRect = (tick: number): PixelBox | null => {
     void tick;
     if (props.scope !== "region" || !firstPage) return null;
@@ -389,6 +449,76 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
     };
   };
   const selectionPixelRect = computeSelectionRect(layoutTick);
+
+  const finishRegionDrag = useCallback(
+    (startX: number, startY: number, endX: number, endY: number) => {
+      const left = Math.min(startX, endX);
+      const top = Math.min(startY, endY);
+      const width = Math.abs(endX - startX);
+      const height = Math.abs(endY - startY);
+      if (width < 12 || height < 12) {
+        return;
+      }
+      const dragRect: PixelBox = {
+        x: Math.round(left),
+        y: Math.round(top),
+        width: Math.round(width),
+        height: Math.round(height),
+      };
+
+      // Find whichever panel overlaps the user's dragged box the most
+      let matchedPage: OverlayPageEntry | null = null;
+      let matchedContentRect: PixelBox | null = null;
+      let bestOverlap = 0;
+      for (const page of props.pages) {
+        const domRect = page.element.getBoundingClientRect();
+        const contentRect = computeElementContentRect(page.element);
+        const absContent: PixelBox = {
+          x: domRect.left + contentRect.x,
+          y: domRect.top + contentRect.y,
+          width: Math.max(1, contentRect.width),
+          height: Math.max(1, contentRect.height),
+        };
+        const ix0 = Math.max(dragRect.x, absContent.x);
+        const iy0 = Math.max(dragRect.y, absContent.y);
+        const ix1 = Math.min(dragRect.x + dragRect.width, absContent.x + absContent.width);
+        const iy1 = Math.min(dragRect.y + dragRect.height, absContent.y + absContent.height);
+        const ov = Math.max(0, ix1 - ix0) * Math.max(0, iy1 - iy0);
+        if (ov > bestOverlap) {
+          bestOverlap = ov;
+          matchedPage = page;
+          matchedContentRect = absContent;
+        }
+      }
+
+      if (matchedPage && matchedContentRect) {
+        // Clip to the actual intersection. A small bubble on a tall strip can
+        // occupy much less than the numeric editor's 5% minimum.
+        const { x, y, width, height } = matchedContentRect;
+        const left = Math.max(x, dragRect.x);
+        const top = Math.max(y, dragRect.y);
+        const right = Math.min(x + width, dragRect.x + dragRect.width);
+        const bottom = Math.min(y + height, dragRect.y + dragRect.height);
+        if (right - left < 2 || bottom - top < 2) return;
+        const cropBounds = {
+          x: (left - x) / width,
+          y: (top - y) / height,
+          width: (right - left) / width,
+          height: (bottom - top) / height,
+        };
+        props.onChangeProps({ manualSelection: cropBounds });
+        if (props.onTranslateRegionSelection) {
+          props.onTranslateRegionSelection({ sourceId: matchedPage.sourceId, cropBounds });
+        } else {
+          props.onTranslate();
+        }
+        return;
+      }
+
+      props.onRequestVisibleCapture(dragRect);
+    },
+    [props],
+  );
 
   return (
     <div
@@ -616,95 +746,108 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
           })}
       </div>
 
-      {/* Accessible Manual Region Selection Box */}
-      {props.scope === "region" && selectionPixelRect && firstPage && (
+      {/* Full-screen Drag-to-Select Crosshair Scrim (click & drag any bubble to auto-translate) */}
+      {props.scope === "region" && (
         <section
-          data-testid="manual-selection-box"
-          aria-label="Manual selection box"
-          className="manglify-selection-box"
+          data-testid="region-drag-overlay"
+          aria-label="Drag over any region to translate"
           onPointerDown={(e) => {
-            if ((e.target as HTMLElement).dataset.resizeHandle === "true") return;
-            const domRect = firstPage.element.getBoundingClientRect();
+            if (e.button !== 0 && e.pointerType === "mouse") return;
+            e.preventDefault();
             e.currentTarget.setPointerCapture?.(e.pointerId);
-            setDraggingSelection({
-              mode: "move",
+            const initial = {
               startX: e.clientX,
               startY: e.clientY,
-              origBox: selectionBox,
-              pageWidth: Math.max(1, domRect.width || 800),
-              pageHeight: Math.max(1, domRect.height || 1200),
-            });
+              currX: e.clientX,
+              currY: e.clientY,
+            };
+            regionDragRef.current = initial;
+            setRegionDragRect(initial);
           }}
           onPointerMove={(e) => {
-            if (!draggingSelection) return;
-            const dxNorm = (e.clientX - draggingSelection.startX) / draggingSelection.pageWidth;
-            const dyNorm = (e.clientY - draggingSelection.startY) / draggingSelection.pageHeight;
-            const nextBox =
-              draggingSelection.mode === "move"
-                ? {
-                    ...draggingSelection.origBox,
-                    x: draggingSelection.origBox.x + dxNorm,
-                    y: draggingSelection.origBox.y + dyNorm,
-                  }
-                : {
-                    ...draggingSelection.origBox,
-                    width: draggingSelection.origBox.width + dxNorm,
-                    height: draggingSelection.origBox.height + dyNorm,
-                  };
-            props.onChangeProps({ manualSelection: clampNormBox(nextBox) });
+            const active = regionDragRef.current;
+            if (!active) return;
+            const next = { ...active, currX: e.clientX, currY: e.clientY };
+            regionDragRef.current = next;
+            setRegionDragRect(next);
           }}
           onPointerUp={(e) => {
-            if (draggingSelection) {
-              e.currentTarget.releasePointerCapture?.(e.pointerId);
-              setDraggingSelection(null);
-            }
+            const active = regionDragRef.current;
+            if (!active) return;
+            e.currentTarget.releasePointerCapture?.(e.pointerId);
+            regionDragRef.current = null;
+            setRegionDragRect(null);
+            finishRegionDrag(active.startX, active.startY, e.clientX, e.clientY);
           }}
           onPointerCancel={() => {
-            setDraggingSelection(null);
+            regionDragRef.current = null;
+            setRegionDragRect(null);
           }}
           style={{
             position: "fixed",
-            zIndex: 15,
-            boxSizing: "border-box",
-            border: "2px dashed #38bdf8",
-            background: "rgba(56, 189, 248, 0.16)",
-            left: `${selectionPixelRect.x}px`,
-            top: `${selectionPixelRect.y}px`,
-            width: `${selectionPixelRect.width}px`,
-            height: `${selectionPixelRect.height}px`,
+            inset: 0,
+            zIndex: 18,
+            cursor: "crosshair",
+            background: "rgba(2, 6, 23, 0.14)",
             pointerEvents: "auto",
             touchAction: "none",
-            cursor: "move",
           }}
         >
-          <button
-            type="button"
-            aria-label="Move or resize selection box with arrow keys and Shift plus arrow keys"
-            onKeyDown={handleSelectionKeyDown}
+          <div
             style={{
-              background: "#0284c7",
-              color: "#ffffff",
-              fontSize: "11px",
-              padding: "2px 6px",
-              borderRadius: "4px",
-              border: "none",
-              cursor: "move",
+              position: "fixed",
+              top: "14px",
+              left: "50%",
+              transform: "translateX(-50%)",
+              background: "rgba(15, 23, 42, 0.94)",
+              color: "#e2e8f0",
+              border: "1px solid #38bdf8",
+              borderRadius: "999px",
+              padding: "6px 14px",
+              fontSize: "12px",
+              fontWeight: 600,
+              boxShadow: "0 8px 20px rgba(2, 6, 23, 0.55)",
+              pointerEvents: "none",
+              whiteSpace: "nowrap",
             }}
           >
-            Selected Region
-          </button>
-          <button
-            type="button"
-            data-resize-handle="true"
-            data-testid="manual-selection-resize-handle"
-            aria-label="Resize selection bottom-right corner"
-            onKeyDown={handleSelectionKeyDown}
+            Drag a box over any bubble or area to translate · Esc to exit
+          </div>
+          {regionDragRect && (
+            <div
+              data-testid="region-drag-preview"
+              style={{
+                position: "fixed",
+                left: `${Math.min(regionDragRect.startX, regionDragRect.currX)}px`,
+                top: `${Math.min(regionDragRect.startY, regionDragRect.currY)}px`,
+                width: `${Math.abs(regionDragRect.currX - regionDragRect.startX)}px`,
+                height: `${Math.abs(regionDragRect.currY - regionDragRect.startY)}px`,
+                border: "2px solid #38bdf8",
+                background: "rgba(56, 189, 248, 0.2)",
+                borderRadius: "4px",
+                pointerEvents: "none",
+              }}
+            />
+          )}
+        </section>
+      )}
+
+      {/* Accessible Manual Region Selection Box */}
+      {props.scope === "region" &&
+        fineTune &&
+        !regionDragRect &&
+        selectionPixelRect &&
+        firstPage && (
+          <section
+            data-testid="manual-selection-box"
+            aria-label="Manual selection box"
+            className="manglify-selection-box"
             onPointerDown={(e) => {
-              e.stopPropagation();
+              if ((e.target as HTMLElement).dataset.resizeHandle === "true") return;
               const domRect = firstPage.element.getBoundingClientRect();
               e.currentTarget.setPointerCapture?.(e.pointerId);
               setDraggingSelection({
-                mode: "resize",
+                mode: "move",
                 startX: e.clientX,
                 startY: e.clientY,
                 origBox: selectionBox,
@@ -713,41 +856,119 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
               });
             }}
             onPointerMove={(e) => {
-              if (draggingSelection?.mode !== "resize") return;
-              e.stopPropagation();
+              if (!draggingSelection) return;
               const dxNorm = (e.clientX - draggingSelection.startX) / draggingSelection.pageWidth;
               const dyNorm = (e.clientY - draggingSelection.startY) / draggingSelection.pageHeight;
-              props.onChangeProps({
-                manualSelection: clampNormBox({
-                  ...draggingSelection.origBox,
-                  width: draggingSelection.origBox.width + dxNorm,
-                  height: draggingSelection.origBox.height + dyNorm,
-                }),
-              });
+              const nextBox =
+                draggingSelection.mode === "move"
+                  ? {
+                      ...draggingSelection.origBox,
+                      x: draggingSelection.origBox.x + dxNorm,
+                      y: draggingSelection.origBox.y + dyNorm,
+                    }
+                  : {
+                      ...draggingSelection.origBox,
+                      width: draggingSelection.origBox.width + dxNorm,
+                      height: draggingSelection.origBox.height + dyNorm,
+                    };
+              props.onChangeProps({ manualSelection: clampNormBox(nextBox) });
             }}
             onPointerUp={(e) => {
-              if (draggingSelection?.mode === "resize") {
-                e.stopPropagation();
+              if (draggingSelection) {
                 e.currentTarget.releasePointerCapture?.(e.pointerId);
                 setDraggingSelection(null);
               }
             }}
-            style={{
-              position: "absolute",
-              right: "-6px",
-              bottom: "-6px",
-              width: "16px",
-              height: "16px",
-              borderRadius: "999px",
-              border: "2px solid #ffffff",
-              background: "#0284c7",
-              cursor: "nwse-resize",
-              touchAction: "none",
-              padding: 0,
+            onPointerCancel={() => {
+              setDraggingSelection(null);
             }}
-          />
-        </section>
-      )}
+            style={{
+              position: "fixed",
+              zIndex: 19,
+              boxSizing: "border-box",
+              border: "2px dashed #38bdf8",
+              background: "rgba(56, 189, 248, 0.16)",
+              left: `${selectionPixelRect.x}px`,
+              top: `${selectionPixelRect.y}px`,
+              width: `${selectionPixelRect.width}px`,
+              height: `${selectionPixelRect.height}px`,
+              pointerEvents: "auto",
+              touchAction: "none",
+              cursor: "move",
+            }}
+          >
+            <button
+              type="button"
+              aria-label="Move or resize selection box with arrow keys and Shift plus arrow keys"
+              onKeyDown={handleSelectionKeyDown}
+              style={{
+                background: "#0284c7",
+                color: "#ffffff",
+                fontSize: "11px",
+                padding: "2px 6px",
+                borderRadius: "4px",
+                border: "none",
+                cursor: "move",
+              }}
+            >
+              Selected Region
+            </button>
+            <button
+              type="button"
+              data-resize-handle="true"
+              data-testid="manual-selection-resize-handle"
+              aria-label="Resize selection bottom-right corner"
+              onKeyDown={handleSelectionKeyDown}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                const domRect = firstPage.element.getBoundingClientRect();
+                e.currentTarget.setPointerCapture?.(e.pointerId);
+                setDraggingSelection({
+                  mode: "resize",
+                  startX: e.clientX,
+                  startY: e.clientY,
+                  origBox: selectionBox,
+                  pageWidth: Math.max(1, domRect.width || 800),
+                  pageHeight: Math.max(1, domRect.height || 1200),
+                });
+              }}
+              onPointerMove={(e) => {
+                if (draggingSelection?.mode !== "resize") return;
+                e.stopPropagation();
+                const dxNorm = (e.clientX - draggingSelection.startX) / draggingSelection.pageWidth;
+                const dyNorm =
+                  (e.clientY - draggingSelection.startY) / draggingSelection.pageHeight;
+                props.onChangeProps({
+                  manualSelection: clampNormBox({
+                    ...draggingSelection.origBox,
+                    width: draggingSelection.origBox.width + dxNorm,
+                    height: draggingSelection.origBox.height + dyNorm,
+                  }),
+                });
+              }}
+              onPointerUp={(e) => {
+                if (draggingSelection?.mode === "resize") {
+                  e.stopPropagation();
+                  e.currentTarget.releasePointerCapture?.(e.pointerId);
+                  setDraggingSelection(null);
+                }
+              }}
+              style={{
+                position: "absolute",
+                right: "-6px",
+                bottom: "-6px",
+                width: "16px",
+                height: "16px",
+                borderRadius: "999px",
+                border: "2px solid #ffffff",
+                background: "#0284c7",
+                cursor: "nwse-resize",
+                touchAction: "none",
+                padding: 0,
+              }}
+            />
+          </section>
+        )}
 
       {/* Draggable Collapsible Floating Button */}
       <button
@@ -990,28 +1211,59 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
           </fieldset>
 
           {props.scope === "region" && (
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: "4px" }}>
-              {(["x", "y", "width", "height"] as const).map((field) => (
-                <label key={field} style={{ fontSize: "11px", color: "#94a3b8" }}>
-                  {field.toUpperCase()}
-                  <input
-                    type="number"
-                    step="0.02"
-                    min="0"
-                    max="1"
-                    value={selectionBox[field]}
-                    onChange={(e) => {
-                      const val = Number.parseFloat(e.target.value);
-                      if (Number.isFinite(val)) {
-                        props.onChangeProps({
-                          manualSelection: clampNormBox({ ...selectionBox, [field]: val }),
-                        });
-                      }
-                    }}
-                    style={inputStyle}
-                  />
-                </label>
-              ))}
+            <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+              <div
+                style={{
+                  fontSize: "11px",
+                  color: "#7dd3fc",
+                  background: "rgba(2, 132, 199, 0.16)",
+                  border: "1px solid rgba(56, 189, 248, 0.45)",
+                  borderRadius: "6px",
+                  padding: "6px 8px",
+                  lineHeight: "1.35",
+                }}
+              >
+                Click and drag directly over any bubble on the page to translate it instantly. Press{" "}
+                <strong>Esc</strong> to exit.
+              </div>
+              <details
+                onToggle={(e) => setFineTune(e.currentTarget.open)}
+                style={{ fontSize: "11px", color: "#94a3b8" }}
+              >
+                <summary style={{ cursor: "pointer", userSelect: "none" }}>
+                  Fine-tune selection coordinates
+                </summary>
+                <div
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "repeat(4, 1fr)",
+                    gap: "4px",
+                    marginTop: "6px",
+                  }}
+                >
+                  {(["x", "y", "width", "height"] as const).map((field) => (
+                    <label key={field} style={{ fontSize: "11px", color: "#94a3b8" }}>
+                      {field.toUpperCase()}
+                      <input
+                        type="number"
+                        step="0.02"
+                        min="0"
+                        max="1"
+                        value={selectionBox[field]}
+                        onChange={(e) => {
+                          const val = Number.parseFloat(e.target.value);
+                          if (Number.isFinite(val)) {
+                            props.onChangeProps({
+                              manualSelection: clampNormBox({ ...selectionBox, [field]: val }),
+                            });
+                          }
+                        }}
+                        style={inputStyle}
+                      />
+                    </label>
+                  ))}
+                </div>
+              </details>
             </div>
           )}
 
@@ -1124,7 +1376,14 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
             <button
               type="button"
               data-testid="translate-btn"
-              onClick={props.onTranslate}
+              onClick={() => {
+                if (props.scope === "region" && firstPage && props.onTranslateRegionSelection) {
+                  props.onTranslateRegionSelection({
+                    sourceId: firstPage.sourceId,
+                    cropBounds: selectionBox,
+                  });
+                } else props.onTranslate();
+              }}
               style={btnPrimaryStyle}
             >
               Translate
@@ -1180,7 +1439,7 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
                         : ""
                     }${props.chapterProgress.failed > 0 ? ` · ${props.chapterProgress.failed} failed` : ""}`
                   : props.chapterProgress.status === "completed"
-                    ? `Chapter ready · ${props.chapterProgress.completed}/${props.chapterProgress.total} panels${
+                    ? `${props.chapterProgress.emptyPanels?.length ? "Chapter scanned" : "Chapter ready"} · ${props.chapterProgress.completed}/${props.chapterProgress.total} panels${
                         props.chapterProgress.failed > 0
                           ? ` · ${props.chapterProgress.failed} failed`
                           : ""
@@ -1194,6 +1453,30 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
                               : ""
                           }`
                         : `Ready · ${props.chapterProgress.total} panels`)}
+              {!!props.chapterProgress.emptyPanels?.length && (
+                <div style={{ color: "#fde68a" }}>
+                  {props.chapterProgress.emptyPanels.length}{" "}
+                  {props.chapterProgress.emptyPanels.length === 1 ? "panel" : "panels"} with no text
+                  detected. Choose a panel, then drag over the text.
+                  <div style={{ display: "flex", gap: "4px", flexWrap: "wrap", marginTop: "6px" }}>
+                    {props.chapterProgress.emptyPanels.map(({ sourceId, number }) => (
+                      <button
+                        key={sourceId}
+                        type="button"
+                        style={btnSmallStyle}
+                        onClick={() => {
+                          const page = props.pages.find((item) => item.sourceId === sourceId);
+                          if (!page) return;
+                          page.element.scrollIntoView({ block: "start", behavior: "instant" });
+                          props.onChangeProps({ scope: "region" });
+                        }}
+                      >
+                        Panel {number}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
               {props.chapterProgress.failed > 0 && props.onRetryFailed && (
                 <div style={{ marginTop: "6px" }}>
                   <button

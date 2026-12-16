@@ -73,6 +73,7 @@ function writeCors(res: ServerResponse): void {
 test.describe("Manglify built Chrome MV3 extension E2E", () => {
   test("loads unpacked MV3 build, configures options/popup, translates JA/KO/ZH, crops, resizes, compares, edits, cancels, blocks denied CDN, and reopens from cache", async () => {
     let ocrCalls = 0;
+    let missNextPanel = false;
     let llmCalls = 0;
     let cdnCalls = 0;
     let lastOcrWidth = 0;
@@ -146,22 +147,25 @@ test.describe("Manglify built Chrome MV3 extension E2E", () => {
             height: Math.max(1, lastOcrHeight),
             pipelineVersion: "2.0.0",
             detectedLanguage: detected,
-            bubbles: [
-              {
-                id: "b1",
-                textBox: { x: 0.55, y: 0.12, width: 0.3, height: 0.18 },
-                innerBox: { x: 0.52, y: 0.1, width: 0.36, height: 0.22 },
-                kind: "speech",
-                vertical: detected === "ja",
-                sourceText: text,
-                confidence: 0.95,
-                fillHex: "#FFFFFF",
-              },
-            ],
+            bubbles: missNextPanel
+              ? []
+              : [
+                  {
+                    id: "b1",
+                    textBox: { x: 0.55, y: 0.12, width: 0.3, height: 0.18 },
+                    innerBox: { x: 0.52, y: 0.1, width: 0.36, height: 0.22 },
+                    kind: "speech",
+                    vertical: detected === "ja",
+                    sourceText: text,
+                    confidence: 0.95,
+                    fillHex: "#FFFFFF",
+                  },
+                ],
             patches: [],
             timingMs: 11,
           }),
         );
+        missNextPanel = false;
         return;
       }
 
@@ -530,6 +534,7 @@ test.describe("Manglify built Chrome MV3 extension E2E", () => {
 
       // Lazy-loaded 4th panel inserted dynamically joins the chapter queue ONCE and translates automatically
       const ocrBeforeLazy = ocrCalls;
+      missNextPanel = true;
       await readerPage.evaluate(() => {
         const main = document.querySelector("main");
         const img = document.createElement("img");
@@ -538,13 +543,38 @@ test.describe("Manglify built Chrome MV3 extension E2E", () => {
         img.style.cssText = "width:600px;height:1000px;display:block;";
         main?.appendChild(img);
       });
-      await expect(
-        readerPage.locator('[data-manglify-root="true"] [data-region-id="img-4::b1"]'),
-      ).toBeVisible();
-      await expect(
-        readerPage.locator('[data-manglify-root="true"] [data-testid="chapter-progress"]'),
-      ).toContainText("4/4 panels");
+      const chapterStatus = readerPage.getByTestId("chapter-progress");
+      await expect(chapterStatus).toContainText("1 panel with no text detected");
       expect(ocrCalls).toBe(ocrBeforeLazy + 1);
+      await chapterStatus.getByRole("button", { name: "Panel 4" }).click({ timeout: 2000 });
+      await expect(readerPage.locator("#panel-4")).toBeInViewport();
+      const selectMissedArea = async () => {
+        const panel = await readerPage.locator("#panel-4").boundingBox();
+        if (!panel) throw new Error("Missing panel");
+        await readerPage.mouse.move(panel.x + 40, panel.y + 100);
+        await readerPage.mouse.down();
+        await readerPage.mouse.move(panel.x + 240, panel.y + 350);
+        await readerPage.mouse.up();
+      };
+      await selectMissedArea();
+      await expect(readerPage.locator('[data-region-id="img-4::b1"]')).toBeVisible();
+      await expect(chapterStatus).toContainText("4/4 panels");
+      await expect(chapterStatus).not.toContainText("no text detected");
+      expect(ocrCalls).toBe(ocrBeforeLazy + 2);
+      expect(lastOcrWidth).toBeLessThan(800);
+      expect(lastOcrHeight).toBeLessThan(1200);
+
+      // Retrying the same crop must run OCR again and preserve the existing
+      // overlay when recognition returns nothing.
+      missNextPanel = true;
+      await readerPage.getByTestId("scope-region").click();
+      await selectMissedArea();
+      await expect(readerPage.getByTestId("overlay-error-banner")).toContainText(
+        "No text detected",
+        { timeout: 3000 },
+      );
+      await expect(readerPage.locator('[data-region-id="img-4::b1"]')).toBeVisible();
+      expect(ocrCalls).toBe(ocrBeforeLazy + 3);
 
       // Late panel + Cancel stops queued chapter work and discards late reply cleanly
       const cancelLlmStarted = new Promise<void>((resolve) => {

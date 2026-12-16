@@ -711,4 +711,33 @@ describe("Content discovery, filtering, bounded capture, and visible-area crop m
       "far-below",
     ]);
   });
+
+  it("never captures a decoded lazy placeholder data-URL or spinner when expectedUrl points to real panel", async () => {
+    const lazyCrossImg = document.createElement("img");
+    lazyCrossImg.src = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
+    lazyCrossImg.setAttribute("data-src", "https://cdn.manhwa.example/ch10/42.jpg");
+    Object.defineProperty(lazyCrossImg, "naturalWidth", { value: 1, configurable: true });
+    Object.defineProperty(lazyCrossImg, "naturalHeight", { value: 1, configurable: true });
+
+    const crossRes = await captureElementPixels(lazyCrossImg, {
+      pageOrigin: "https://reader.example",
+      expectedUrl: "https://cdn.manhwa.example/ch10/42.jpg",
+    });
+    expect(crossRes.status).toBe("needs_background_cdn");
+    if (crossRes.status === "needs_background_cdn") {
+      expect(crossRes.origin).toBe("https://cdn.manhwa.example");
+    }
+
+    const lazySameImg = document.createElement("img");
+    lazySameImg.src = "https://reader.example/assets/loading-spinner.gif";
+    lazySameImg.setAttribute("data-src", "https://reader.example/ch10/42.jpg");
+    Object.defineProperty(lazySameImg, "naturalWidth", { value: 200, configurable: true });
+    Object.defineProperty(lazySameImg, "naturalHeight", { value: 200, configurable: true });
+
+    const sameRes = await captureElementPixels(lazySameImg, {
+      pageOrigin: "https://reader.example",
+      expectedUrl: "https://reader.example/ch10/42.jpg",
+    });
+    expect(sameRes.status).toBe("unsupported");
+  });
 });

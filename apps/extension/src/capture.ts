@@ -193,10 +193,21 @@ async function encodeCanvasToBoundedBytes(
   );
 }
 
+const PLACEHOLDER_SRC_RE =
+  /(?:^data:image\/)|(?:\/|^)(?:blank|spacer|placeholder|loading|spinner|loader|lazy|pixel|1x1)(?:[._-]|$)/i;
+
+export function isPlaceholderImageSrc(url: string): boolean {
+  const trimmed = url.trim();
+  if (!trimmed) return true;
+  if (trimmed.startsWith("data:image/")) return true;
+  return PLACEHOLDER_SRC_RE.test(trimmed);
+}
+
 export async function captureElementPixels(
   el: Element,
   options: {
     pageOrigin?: string | undefined;
+    expectedUrl?: string | undefined;
     cropBounds?: Box | undefined;
     maxBytes?: number | undefined;
     maxPixels?: number | undefined;
@@ -282,7 +293,42 @@ export async function captureElementPixels(
     };
   }
 
-  const srcUrl = el.currentSrc || el.src;
+  const srcUrl = (el.currentSrc || el.getAttribute("src") || el.src || "").trim();
+  const pageOrigin = options.pageOrigin ?? globalThis.location?.origin ?? "http://localhost";
+  const expectedUrl = options.expectedUrl?.trim();
+  const hasRealExpectedHttpUrl =
+    Boolean(expectedUrl) &&
+    (expectedUrl?.startsWith("http://") || expectedUrl?.startsWith("https://")) &&
+    !isPlaceholderImageSrc(expectedUrl ?? "");
+
+  // Guard against capturing a decoded 1x1 data:image/gif or loading-spinner.gif placeholder
+  // when the element's real image URL (e.g. data-src) has not swapped into src yet.
+  if (hasRealExpectedHttpUrl && expectedUrl) {
+    const srcLooksPlaceholder =
+      !srcUrl ||
+      isPlaceholderImageSrc(srcUrl) ||
+      (srcUrl !== expectedUrl && (el.naturalWidth < 120 || el.naturalHeight < 120));
+    if (srcLooksPlaceholder) {
+      try {
+        const expectedOrigin = new URL(expectedUrl, pageOrigin).origin;
+        if (expectedOrigin !== pageOrigin) {
+          return {
+            status: "needs_background_cdn",
+            origin: expectedOrigin,
+            message: `Cross-origin lazy image at ${expectedOrigin} has not loaded in DOM yet; using background fetch.`,
+          };
+        }
+      } catch {
+        // Fall through to unsupported so content script waits for image load
+      }
+      return {
+        status: "unsupported",
+        message:
+          "Image is still showing a lazy placeholder and has not decoded the real panel yet.",
+      };
+    }
+  }
+
   if (!srcUrl || el.naturalWidth <= 0 || el.naturalHeight <= 0) {
     return {
       status: "unsupported",
@@ -290,7 +336,6 @@ export async function captureElementPixels(
     };
   }
 
-  const pageOrigin = options.pageOrigin ?? globalThis.location?.origin ?? "http://localhost";
   let imageOrigin = pageOrigin;
   try {
     imageOrigin = new URL(srcUrl, pageOrigin).origin;

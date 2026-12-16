@@ -88,6 +88,7 @@ export default defineContentScript({
     let showSfx = sfxPreference !== "preserve";
     let fabPosition = bootstrapRes.sitePreference.fabPosition;
     let scope: TranslationScope = initialIntent?.scope ?? "page";
+    let lastNonRegionScope: "page" | "chapter" = scope === "region" ? "chapter" : scope;
     let compareOriginal = false;
     let inspectMode = initialIntent?.openInspect ?? false;
     let drawerOpen = true;
@@ -322,7 +323,7 @@ export default defineContentScript({
     }
 
     function computeChapterProgress(): ChapterProgressSummary | null {
-      return computeChapterProgressSummary({
+      const summary = computeChapterProgressSummary({
         descriptors: latestDescriptors,
         completedIds: getTranslatedIdsForCurrentGen(),
         failedIds: failedSourceIds,
@@ -332,11 +333,27 @@ export default defineContentScript({
         chapterCancelled,
         chapterPausedMessage,
       });
+      if (!summary) return null;
+      const emptyPanels = latestDescriptors.flatMap(({ id }, index) => {
+        const result = resultsBySourceId.get(id);
+        return result?.generation === currentSession.generation &&
+          result.completed &&
+          !failedSourceIds.has(id) &&
+          result.regions.length === 0
+          ? [{ sourceId: id, number: index + 1 }]
+          : [];
+      });
+      return { ...summary, emptyPanels };
     }
 
     async function translateTarget(
       target: RegisteredImageDescriptor,
-      options: { manual: boolean; token: number; priority?: "visible" | "background" | undefined },
+      options: {
+        manual: boolean;
+        token: number;
+        priority?: "visible" | "background" | undefined;
+        cropBoundsOverride?: Box | undefined;
+      },
     ): Promise<"completed" | "failed" | "blocked" | "cancelled" | "skipped"> {
       if (destroyed || contextInvalidated || options.token !== runToken) return "cancelled";
       if (inFlightSourceIds.has(target.id)) return "skipped";
@@ -353,6 +370,9 @@ export default defineContentScript({
         return "skipped";
       }
 
+      const requestScope = scope;
+      const effectiveCropBounds =
+        options.cropBoundsOverride ?? (requestScope === "region" ? manualSelection : undefined);
       const targetW = Math.max(1, target.naturalWidth || target.width);
       const targetH = Math.max(1, target.naturalHeight || target.height);
       const effectiveReadingDirection: ReadingDirection =
@@ -380,7 +400,8 @@ export default defineContentScript({
 
         const captureRes = await captureElementPixels(el, {
           pageOrigin: origin,
-          cropBounds: scope === "region" ? manualSelection : undefined,
+          expectedUrl: target.url,
+          cropBounds: effectiveCropBounds,
         });
         if (destroyed || contextInvalidated || options.token !== runToken) {
           return "cancelled";
@@ -397,7 +418,11 @@ export default defineContentScript({
           !useBackgroundCdnFallback &&
           (captureRes.status === "restricted_tainted" || captureRes.status === "unsupported")
         ) {
-          if (!options.manual && el instanceof HTMLImageElement && el.naturalWidth === 0) {
+          if (
+            !options.manual &&
+            el instanceof HTMLImageElement &&
+            captureRes.status === "unsupported"
+          ) {
             return "skipped";
           }
           errorNotice = { code: captureRes.status, message: captureRes.message };
@@ -424,7 +449,7 @@ export default defineContentScript({
         const buildStartTranslationMessage = () => ({
           type: "content:startTranslation" as const,
           generation: currentSession.generation,
-          scope,
+          scope: effectiveCropBounds ? ("region" as const) : requestScope,
           imageId: target.id,
           ...(captureRes.status === "captured"
             ? {
@@ -434,10 +459,10 @@ export default defineContentScript({
                   width: captureRes.sourceWidth,
                   height: captureRes.sourceHeight,
                 },
-                cropBoundsInSource: scope === "region" ? captureRes.boundsInSource : undefined,
+                cropBoundsInSource: effectiveCropBounds ? captureRes.boundsInSource : undefined,
               }
             : {
-                cropBoundsInSource: scope === "region" ? manualSelection : undefined,
+                cropBoundsInSource: effectiveCropBounds,
               }),
           sourceLang: effectiveSourceLang,
           readingDirection: effectiveReadingDirection,
@@ -474,8 +499,20 @@ export default defineContentScript({
             : !target.sameOrigin
               ? target.origin
               : undefined;
-        handleJobResponse(res, target.id, cdnHint);
+        handleJobResponse(res, target.id, cdnHint, effectiveCropBounds);
 
+        if (effectiveCropBounds) {
+          // A failed manual request must not invalidate an earlier chapter result.
+          if (
+            !res.ok ||
+            res.kind !== "jobResult" ||
+            res.result.status !== "completed" ||
+            res.result.error ||
+            !res.result.regions.length ||
+            res.result.regions.some((r) => r.status === "failed")
+          )
+            return "failed";
+        }
         if (!res.ok) {
           if (BLOCKING_AUTO_SCROLL_CODES.has(res.code)) {
             autoScrollTranslate = false;
@@ -715,6 +752,7 @@ export default defineContentScript({
       res: ExtensionResponse,
       sourceId: string,
       cdnOriginHint?: string,
+      mergeCropBounds?: Box,
     ): void {
       if (!res.ok) {
         errorNotice = {
@@ -741,11 +779,31 @@ export default defineContentScript({
         return;
       }
 
+      if (
+        mergeCropBounds &&
+        (job.status !== "completed" ||
+          job.error ||
+          !job.regions.length ||
+          job.regions.some((r) => r.status === "failed"))
+      ) {
+        progress = job.progress;
+        if (job.status !== "cancelled") {
+          errorNotice = job.error ?? {
+            code: "region_unreadable",
+            message: job.regions.length
+              ? "Region translation failed. Select the area again."
+              : "No text detected in this selection. Try a wider box around the text.",
+          };
+        }
+        render();
+        return;
+      }
+
       // Preserve any manual English edits applied locally while job was in flight
       const existing = resultsBySourceId.get(job.sourceId)?.regions ?? [];
       const existingById = new Map(existing.map((r) => [r.id, r]));
-      const mergedRegions = job.regions.map((region) => {
-        const localRev = editRevisions.get(region.id);
+      const incomingRegions = job.regions.map((region) => {
+        const localRev = mergeCropBounds ? undefined : editRevisions.get(region.id);
         const existingRegion = existingById.get(region.id);
         if (
           localRev !== undefined &&
@@ -761,6 +819,28 @@ export default defineContentScript({
         }
         return region;
       });
+
+      // For dragged single-region translations, merge new bubble(s) into the panel's existing
+      // overlays (only replacing regions inside the dragged box) instead of erasing other bubbles.
+      const mergedRegions = (() => {
+        if (!mergeCropBounds || existing.length === 0) {
+          return incomingRegions;
+        }
+        const cx0 = mergeCropBounds.x;
+        const cy0 = mergeCropBounds.y;
+        const cx1 = mergeCropBounds.x + mergeCropBounds.width;
+        const cy1 = mergeCropBounds.y + mergeCropBounds.height;
+        const kept = existing.filter((prev) => {
+          const pcx = prev.textBox.x + prev.textBox.width / 2;
+          const pcy = prev.textBox.y + prev.textBox.height / 2;
+          return !(pcx >= cx0 && pcx <= cx1 && pcy >= cy0 && pcy <= cy1);
+        });
+        const usedIds = new Set(kept.map((r) => r.id));
+        const normalizedIncoming = incomingRegions.map((reg, idx) =>
+          usedIds.has(reg.id) ? { ...reg, id: `${reg.id}::crop-${Date.now()}-${idx}` } : reg,
+        );
+        return [...kept, ...normalizedIncoming];
+      })();
 
       const isCleanCompleted =
         job.status === "completed" &&
@@ -941,7 +1021,12 @@ export default defineContentScript({
           }
           if (patch.readingDirection !== undefined) readingDirection = patch.readingDirection;
           if (patch.cleaning !== undefined) cleaning = patch.cleaning;
-          if (patch.scope !== undefined) scope = patch.scope;
+          if (patch.scope !== undefined) {
+            if (patch.scope !== "region") {
+              lastNonRegionScope = patch.scope;
+            }
+            scope = patch.scope;
+          }
           if (patch.sfxPreference !== undefined) {
             sfxPreference = patch.sfxPreference;
             showSfx = sfxPreference !== "preserve";
@@ -1111,6 +1196,33 @@ export default defineContentScript({
             generation: currentSession.generation,
           });
         },
+        onTranslateRegionSelection: (payload) => {
+          if (destroyed || contextInvalidated) return;
+          manualSelection = payload.cropBounds;
+          scope = lastNonRegionScope;
+          errorNotice = null;
+          const desc = latestDescriptors.find((d) => d.id === payload.sourceId);
+          if (!desc) {
+            render();
+            return;
+          }
+          if (inFlightSourceIds.has(desc.id)) {
+            errorNotice = {
+              code: "panel_busy",
+              message: "This panel is still translating. Select the region again when it finishes.",
+            };
+            render();
+            return;
+          }
+          const token = runToken;
+          render();
+          void translateTarget(desc, {
+            manual: true,
+            token,
+            priority: "visible",
+            cropBoundsOverride: payload.cropBounds,
+          });
+        },
         onRequestCdnPermission: (cdnOrigin) => {
           void sendExtensionMessage({
             type: "content:openOptions",
@@ -1245,7 +1357,22 @@ export default defineContentScript({
     const onDocumentImageLoad = (ev: Event): void => {
       if (destroyed || contextInvalidated) return;
       if (ev.target instanceof HTMLImageElement) {
+        const loadedImg = ev.target;
         scanner.scanNow();
+        // If a panel had previously completed with 0 regions (e.g. from a lazy placeholder
+        // before the real image decoded), clear the empty result now that real pixels loaded.
+        if (loadedImg.naturalWidth >= 120 && loadedImg.naturalHeight >= 120) {
+          for (const desc of latestDescriptors) {
+            if (scanner.getElementById(desc.id) === loadedImg) {
+              const prev = resultsBySourceId.get(desc.id);
+              if (prev && prev.regions.length === 0) {
+                resultsBySourceId.delete(desc.id);
+                failedSourceIds.delete(desc.id);
+              }
+              break;
+            }
+          }
+        }
         if (autoScrollTranslate && scope !== "region") {
           scheduleAutoScrollPump(40);
         }
@@ -1361,7 +1488,10 @@ export default defineContentScript({
             resultsBySourceId.clear();
           }
         }
-        if (payload.scope) scope = payload.scope;
+        if (payload.scope) {
+          scope = payload.scope;
+          if (scope !== "region") lastNonRegionScope = scope;
+        }
         if (payload.openInspect !== undefined) inspectMode = payload.openInspect;
         drawerOpen = true;
         scanner.scanNow();

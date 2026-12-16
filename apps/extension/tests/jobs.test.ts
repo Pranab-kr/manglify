@@ -1,6 +1,7 @@
 import "fake-indexeddb/auto";
 import { IndexedDbCacheStore } from "@manglify/shared/cache";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import * as capture from "../src/capture.js";
 import { BackgroundOrchestrator } from "../src/jobs.js";
 import { PermissionRegistry } from "../src/permissions.js";
 import type { BrowserApiAdapter } from "../src/protocol.js";
@@ -945,6 +946,29 @@ describe("Extension job lifecycle, restart recovery, and paired PC routing", () 
     });
     expect(htmlRes.status).toBe("blocked");
     expect(ocrCalls).toBe(1);
+
+    // A region on a previously translated CDN panel must submit only the selected pixels.
+    const crop = vi.spyOn(capture, "cropCapturedImageBytes").mockResolvedValue({
+      bytes: new Uint8Array([1, 2, 3]),
+      width: 400,
+      height: 600,
+      mimeType: "image/png",
+    });
+    const bounds = { x: 0.25, y: 0.25, width: 0.5, height: 0.5 };
+    try {
+      await orchestrator.startTranslationJob({
+        tabId: 1,
+        frameId: 0,
+        generation: session.generation,
+        scope: "region",
+        imageId: "img-webp-as-jpg",
+        cropBoundsInSource: bounds,
+      });
+      expect(crop).toHaveBeenCalledWith(expect.any(Uint8Array), bounds, { width: 1, height: 1 });
+      expect(seenOcrContentType).toBe("image/png");
+    } finally {
+      crop.mockRestore();
+    }
   });
 
   it("batches compatible concurrent panels with identical local bubble IDs into one AI request and splits replies accurately", async () => {

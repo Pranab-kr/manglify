@@ -948,7 +948,28 @@ export class BackgroundOrchestrator {
         message: "Source pixels unavailable.",
       };
     }
-    this.transientSourcePixels.set(editMapKey, pixels);
+    // The content script crops readable images before sending them. CDN and
+    // cached background pixels are still full-sized. Never cache a crop as a page.
+    if (!params.cropBoundsInSource) {
+      this.transientSourcePixels.set(editMapKey, pixels);
+    } else if (!params.localPixels) {
+      try {
+        // A unit viewport maps normalized bounds to the decoded bitmap, even
+        // when the page advertised placeholder dimensions.
+        const crop = await cropCapturedImageBytes(pixels.bytes, params.cropBoundsInSource, {
+          width: 1,
+          height: 1,
+        });
+        pixels = { ...pixels, bytes: crop.bytes, mimeType: crop.mimeType };
+      } catch {
+        this.inFlightJobs.delete(jobId);
+        return {
+          status: "blocked",
+          code: "crop_failed",
+          message: "Could not crop this panel. Try selecting it again after it loads.",
+        };
+      }
+    }
 
     const createdAt = this.now();
     await this.upsertJobMetadata({
@@ -1053,11 +1074,13 @@ export class BackgroundOrchestrator {
       }
     }
 
-    const savedEdits = this.activeEdits.get(editMapKey) ?? new Map<string, RegionEditState>();
+    const savedEdits =
+      (!params.cropBoundsInSource && this.activeEdits.get(editMapKey)) ||
+      new Map<string, RegionEditState>();
     for (const edit of params.edits ?? []) {
       savedEdits.set(edit.regionId, edit);
     }
-    this.activeEdits.set(editMapKey, savedEdits);
+    if (!params.cropBoundsInSource) this.activeEdits.set(editMapKey, savedEdits);
 
     const tabKeyStr = `${session.origin}:${params.tabId}:${params.frameId}`;
     const regImages = this.registeredImages.get(sessKey);
@@ -1096,7 +1119,7 @@ export class BackgroundOrchestrator {
         : {}),
       getCurrentState: () => {
         const liveSession = this.sessions.get(sessKey);
-        const liveEdits = this.activeEdits.get(editMapKey);
+        const liveEdits = params.cropBoundsInSource ? undefined : this.activeEdits.get(editMapKey);
         const editRevisions = new Map<string, number>();
         const manualTranslations = new Map<string, string>();
         if (liveEdits) {
@@ -1259,6 +1282,7 @@ export class BackgroundOrchestrator {
             ),
       ...(params.onlyRegionIds ? { onlyRegionIds: params.onlyRegionIds } : {}),
       ...(params.previousResult ? { previousRegions: params.previousResult.regions } : {}),
+      bypassOcrCache: Boolean(params.cropBoundsInSource),
       ...(params.bypassTranslationCache !== undefined
         ? { bypassTranslationCache: params.bypassTranslationCache }
         : {}),
