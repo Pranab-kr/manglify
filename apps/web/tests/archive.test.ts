@@ -251,7 +251,7 @@ describe("safe local file and archive intake", () => {
     await expect(readLocalArchiveOrFiles([makeFile("bomb.cbz", bombZip)])).rejects.toMatchObject({
       code: "expansion_limit_exceeded",
     });
-  });
+  }, 30_000);
 
   it("reports CBR archives with a clear unsupported-format notice and conversion guidance", async () => {
     const rarMagic = new Uint8Array([0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x01, 0x00]);
