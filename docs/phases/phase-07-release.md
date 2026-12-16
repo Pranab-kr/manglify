@@ -20,7 +20,7 @@ Check unexpected permissions, missing Android installation evidence, cold-start 
 
 ## 1. Build and inspect artifacts
 
-- [x] Extend `.github/workflows/ci.yml` to run pinned TypeScript and Python checks, browser tests using synthetic fixtures, and production web and extension builds. Keep live model and real-device qualification separate from secret-free CI. *(Pending live GitHub Actions push/PR execution.)*
+- [x] Extend `.github/workflows/ci.yml` to run pinned TypeScript and Python checks, browser tests using synthetic fixtures, and production web and extension builds. Keep live model and real-device qualification separate from secret-free CI. *(Verified passing on `ubuntu-latest` in GitHub Actions run `49735245462`.)*
 - [x] Add `zip:chrome` and `zip:firefox` scripts in `apps/extension/package.json`, run Firefox lint on the generated build and inspect both packaged manifests. Check icons, version, permissions, data declarations, bundled fonts, model licenses, dependency notices, source archive and reproducible build instructions.
 - [x] Produce versioned archives and SHA-256 checksums. Record the exact signed or unsigned status. Test installed release candidates and repeat the relevant tests if signing or packaging changes them. *(Unsigned release candidate extracted and verified via Playwright Chromium and Microsoft Edge Desktop `159.0.4402.55`.)*
 
@@ -39,7 +39,7 @@ Check unexpected permissions, missing Android installation evidence, cold-start 
 
 ## Verification gate
 
-- [ ] From a clean checkout run `pnpm install --frozen-lockfile`, `pnpm contracts:check`, `pnpm typecheck`, `pnpm lint`, `pnpm test`, `pnpm build` and the Phase 2 Python and Phase 3/5 browser gates. Require passing CI. *(All local gates passed; GitHub Actions CI run pending push/PR.)*
+- [x] From a clean checkout run `pnpm install --frozen-lockfile`, `pnpm contracts:check`, `pnpm typecheck`, `pnpm lint`, `pnpm test`, `pnpm build` and the Phase 2 Python and Phase 3/5 browser gates. Require passing CI. *(All local Windows gates and GitHub Actions `ubuntu-latest` CI run `49735245462` passed across `shared-core`, `ai-worker`, and `ai-worker-docker`.)*
 - [x] Run `pnpm --filter @manglify/extension zip:chrome` and `pnpm --filter @manglify/extension zip:firefox`. Verify contents and checksums against the tested artifacts.
-- [ ] Follow the self-hosting guide on a clean machine, run `docker compose up --build`, request `GET /health` and submit a synthetic page. Verify CPU OCR, authenticated pairing, recovery and deletion. *(Native `uvicorn` `/health`, synthetic `ja_page.png` OCR, `401`/`200` auth, and `0` temp files verified locally; `docker` binary absent locally, covered by `ai-worker-docker` CI job.)*
+- [ ] Follow the self-hosting guide on a clean machine, run `docker compose up --build`, request `GET /health` and submit a synthetic page. Verify CPU OCR, authenticated pairing, recovery and deletion. *(Native `uvicorn` `/health`, synthetic `ja_page.png` OCR, `401`/`200` auth, and `0` temp files verified locally; `docker compose up --build` + `/health` `401`/`200` verified in Linux CI `ai-worker-docker` run `49735245462`; mounted-weights containerized OCR submission remains pending a Docker host with prepared weights.)*
 - [ ] Require passing evidence for every required target. List excluded platforms and optional features in the release notes. Do not claim store acceptance or publish artifacts based on local tests alone. *(Excluded platforms/features and unsigned status documented in `docs/RELEASE_NOTES.md`; required Chrome/Firefox desktop and Firefox Android hardware targets remain blocked.)*
