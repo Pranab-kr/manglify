@@ -674,5 +674,41 @@ describe("Content discovery, filtering, bounded capture, and visible-area crop m
       3,
     );
     expect(pendingZero).toHaveLength(0);
+
+    // Chapter ordering: visible -> nearBelow (lookahead) -> above (scrolled-past middle) -> farBelow
+    const mkDesc = (
+      id: string,
+      y: number,
+    ): import("../src/protocol.js").RegisteredImageDescriptor => ({
+      id,
+      url: `https://img01.manhwa.example/ch13/${id}.jpg`,
+      origin: "https://img01.manhwa.example",
+      sameOrigin: false,
+      width: 800,
+      height: 1000,
+      naturalWidth: 800,
+      naturalHeight: 1000,
+      rect: { x: 0, y, width: 800, height: 1000 },
+      sourceKind: "img",
+    });
+    const orderDescs = [
+      mkDesc("mid-above", -1200),
+      mkDesc("on-screen", 100),
+      mkDesc("next-below", 1200),
+      mkDesc("far-below", 5000),
+    ];
+    const orderPicked = selectNextChapterTargets(
+      orderDescs,
+      () => undefined,
+      { translatedIds: new Set(), failedIds: new Set() },
+      900,
+      4,
+    );
+    expect(orderPicked.map((d) => d.id)).toEqual([
+      "on-screen",
+      "next-below",
+      "mid-above",
+      "far-below",
+    ]);
   });
 });

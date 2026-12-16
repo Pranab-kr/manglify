@@ -637,6 +637,7 @@ class OcrPipeline:
             detected_lang: DetectedLanguage = options.sourceLang
         else:
             probes: list[ScriptProbe] = []
+            detected_lang: DetectedLanguage = "unknown"
             for idx, grp in enumerate(groups):
                 if cancel_event is not None and cancel_event.is_set():
                     raise InferenceCancelledError("Inference cancelled during script probing")
@@ -658,7 +659,13 @@ class OcrPipeline:
                         ja_probe_text=ja_probe,
                     )
                 )
-            detected_lang = resolve_auto_language(probes)
+                if len(probes) >= 2:
+                    early_lang = resolve_auto_language(probes)
+                    if early_lang in {"ko", "ja"}:
+                        detected_lang = early_lang
+                        break
+            if detected_lang == "unknown":
+                detected_lang = resolve_auto_language(probes)
 
         bubbles: list[dict[str, Any]] = []
         patches: list[dict[str, Any]] = []

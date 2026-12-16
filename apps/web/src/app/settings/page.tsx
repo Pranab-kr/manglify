@@ -6,7 +6,6 @@ import {
   type ParsedTransferReview,
   PROVIDER_PRESETS,
   type ProviderConfig,
-  type ProviderRoute,
   QUALITY_PRESETS,
   type QualityPresetName,
   resolveProviderUrls,
@@ -33,7 +32,6 @@ export default function SettingsPage() {
     updateSfxPreference,
     updateWorkerSettings,
     setWorkerConsent,
-    setWorkerToken,
     updateProviderConfig,
     setPrimaryProviderId,
     setFallbackProviderId,
@@ -63,8 +61,6 @@ export default function SettingsPage() {
 
   // OCR Worker drafts
   const [workerUrlDraft, setWorkerUrlDraft] = useState(settings.worker.baseUrl);
-  const [workerRouteDraft, setWorkerRouteDraft] = useState<ProviderRoute>(settings.worker.route);
-  const [workerTokenDraft, setWorkerTokenDraft] = useState("");
   const [workerHealthMsg, setWorkerHealthMsg] = useState("");
   const [workerHealthOk, setWorkerHealthOk] = useState<boolean | null>(null);
 
@@ -73,9 +69,6 @@ export default function SettingsPage() {
   const activeCfg = settings.providers[selectedProviderId] ?? settings.providers.ollama;
   const [providerUrlDraft, setProviderUrlDraft] = useState(activeCfg?.baseUrl ?? "");
   const [providerModelDraft, setProviderModelDraft] = useState(activeCfg?.model ?? "");
-  const [providerRouteDraft, setProviderRouteDraft] = useState<ProviderRoute>(
-    activeCfg?.route ?? "loopback",
-  );
   const [providerModeDraft, setProviderModeDraft] = useState<"text" | "vision">(
     activeCfg?.mode ?? "text",
   );
@@ -101,22 +94,15 @@ export default function SettingsPage() {
 
   useEffect(() => {
     setWorkerUrlDraft(settings.worker.baseUrl);
-    setWorkerRouteDraft(settings.worker.route);
     setPromptDraft(settings.prompt);
     setFallbackIdDraft(settings.fallbackProviderId ?? "");
-  }, [
-    settings.fallbackProviderId,
-    settings.prompt,
-    settings.worker.baseUrl,
-    settings.worker.route,
-  ]);
+  }, [settings.fallbackProviderId, settings.prompt, settings.worker.baseUrl]);
 
   useEffect(() => {
     const cfg = settings.providers[selectedProviderId];
     if (!cfg) return;
     setProviderUrlDraft(cfg.baseUrl);
     setProviderModelDraft(cfg.model);
-    setProviderRouteDraft(cfg.route);
     setProviderModeDraft(cfg.mode);
     setProviderJsonModeDraft(cfg.jsonMode);
   }, [selectedProviderId, settings.providers]);
@@ -142,18 +128,12 @@ export default function SettingsPage() {
    * When grantConsent is true (e.g. clicking "Save & Check"), also approves sending pages.
    */
   const commitWorkerSettings = async (grantConsent: boolean): Promise<boolean> => {
-    const inferredRoute =
-      workerRouteDraft === "paired" ? "paired" : inferRouteFromBaseUrl(workerUrlDraft);
-    setWorkerRouteDraft(inferredRoute);
+    const inferredRoute = inferRouteFromBaseUrl(workerUrlDraft);
     try {
       await updateWorkerSettings({
         baseUrl: workerUrlDraft.trim(),
         route: inferredRoute,
       });
-      if (workerTokenDraft.trim()) {
-        await setWorkerToken(workerUrlDraft.trim(), workerTokenDraft.trim());
-        setWorkerTokenDraft("");
-      }
       if (grantConsent) {
         if (inferredRoute === "cloud" && settings.network === "local-only") {
           await updateNetworkMode("online");
@@ -187,9 +167,7 @@ export default function SettingsPage() {
       return false;
     }
 
-    const inferredRoute =
-      providerRouteDraft === "paired" ? "paired" : inferRouteFromBaseUrl(cleanUrl);
-    setProviderRouteDraft(inferredRoute);
+    const inferredRoute = inferRouteFromBaseUrl(cleanUrl);
 
     // Custom OpenAI-compatible gateways often reject strict json_object mode — auto-adjust safely
     const presetDefaultUrl = PROVIDER_PRESETS.find((p) => p.id === selectedProviderId)?.baseUrl;
@@ -406,9 +384,7 @@ export default function SettingsPage() {
               placeholder="https://api.openai.com/v1"
               value={providerUrlDraft}
               onChange={(ev) => {
-                const nextUrl = ev.target.value;
-                setProviderUrlDraft(nextUrl);
-                setProviderRouteDraft(inferRouteFromBaseUrl(nextUrl));
+                setProviderUrlDraft(ev.target.value);
               }}
               className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-slate-100"
             />
@@ -441,7 +417,9 @@ export default function SettingsPage() {
             <span className="font-medium text-slate-300">
               API Key{" "}
               <span className="font-normal text-slate-500">
-                {providerRouteDraft === "loopback" ? "(optional for local AI)" : ""}
+                {inferRouteFromBaseUrl(providerUrlDraft) === "loopback"
+                  ? "(optional for local AI)"
+                  : ""}
               </span>
             </span>
             <input
@@ -576,7 +554,6 @@ export default function SettingsPage() {
               value={workerUrlDraft}
               onChange={(ev) => {
                 setWorkerUrlDraft(ev.target.value);
-                setWorkerRouteDraft(inferRouteFromBaseUrl(ev.target.value));
               }}
               className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-slate-100"
             />
@@ -630,11 +607,10 @@ export default function SettingsPage() {
           {/* Network Mode */}
           <div>
             <h3 className="font-semibold text-white">Network Access</h3>
-            <div className="mt-2 grid grid-cols-1 gap-2.5 md:grid-cols-3">
+            <div className="mt-2 grid grid-cols-1 gap-2.5 md:grid-cols-2">
               {(
                 [
                   ["local-only", "Local only", "Only allow services running on this PC."],
-                  ["paired", "Paired PC", "Allow local services and a paired PC over HTTPS."],
                   ["online", "Online", "Allow approved cloud AI providers over HTTPS."],
                 ] as Array<[NetworkMode, string, string]>
               ).map(([mode, title, desc]) => (
@@ -695,22 +671,8 @@ export default function SettingsPage() {
             </label>
           </div>
 
-          {/* Technical Provider & Paired OCR Options */}
-          <div className="grid grid-cols-1 gap-3 border-t border-slate-800 pt-4 md:grid-cols-3">
-            <label className="flex flex-col gap-1">
-              <span className="text-slate-300">AI Route</span>
-              <select
-                data-testid="settings-provider-route"
-                value={providerRouteDraft}
-                onChange={(ev) => setProviderRouteDraft(ev.target.value as ProviderRoute)}
-                className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-slate-100"
-              >
-                <option value="loopback">Local PC</option>
-                <option value="paired">Paired PC</option>
-                <option value="cloud">Cloud (HTTPS)</option>
-              </select>
-            </label>
-
+          {/* Technical Provider Options */}
+          <div className="grid grid-cols-1 gap-3 border-t border-slate-800 pt-4 md:grid-cols-2">
             <label className="flex flex-col gap-1">
               <span className="text-slate-300">AI Mode / JSON</span>
               <div className="grid grid-cols-2 gap-2">
@@ -734,17 +696,6 @@ export default function SettingsPage() {
                   <option value="off">Plain Text</option>
                 </select>
               </div>
-            </label>
-
-            <label className="flex flex-col gap-1">
-              <span className="text-slate-300">Paired OCR Token (optional)</span>
-              <input
-                type="password"
-                placeholder="Only needed for remote OCR"
-                value={workerTokenDraft}
-                onChange={(ev) => setWorkerTokenDraft(ev.target.value)}
-                className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-slate-100"
-              />
             </label>
           </div>
 

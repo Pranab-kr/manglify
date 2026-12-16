@@ -31,6 +31,7 @@ import type {
 import {
   computeChapterProgressSummary,
   computeElementContentRect,
+  isDescriptorVisible,
   ReaderScanner,
   selectNextAutoScrollTarget,
   selectNextChapterTargets,
@@ -105,8 +106,10 @@ export default defineContentScript({
     const retryTimersBySourceId = new Map<string, ReturnType<typeof setTimeout>>();
     const editRevisions = new Map<string, number>();
     const inFlightSourceIds = new Set<string>();
-    const MAX_CONCURRENT_CHAPTER_PANELS = 3;
+    const MAX_CONCURRENT_CHAPTER_PANELS = 6;
+    const MAX_VISIBLE_FAST_LANE_EXTRA = 2;
     const MAX_TRANSIENT_PANEL_RETRIES = 2;
+    let sessionDetectedLang: "ja" | "ko" | "zh" | null = null;
     let runToken = 0;
     let chapterCancelled = false;
     let chapterPausedMessage: string | undefined;
@@ -225,7 +228,7 @@ export default defineContentScript({
 
     async function translateTarget(
       target: RegisteredImageDescriptor,
-      options: { manual: boolean; token: number },
+      options: { manual: boolean; token: number; priority?: "visible" | "background" | undefined },
     ): Promise<"completed" | "failed" | "blocked" | "cancelled" | "skipped"> {
       if (destroyed || contextInvalidated || options.token !== runToken) return "cancelled";
       if (inFlightSourceIds.has(target.id)) return "skipped";
@@ -304,6 +307,12 @@ export default defineContentScript({
           return "failed";
         }
 
+        const effectiveSourceLang: SourceLanguage =
+          sourceLang === "auto" && sessionDetectedLang !== null ? sessionDetectedLang : sourceLang;
+        const effectivePriority: "visible" | "background" =
+          options.priority ??
+          (options.manual || isDescriptorVisible(target, el) ? "visible" : "background");
+
         const res = await sendExtensionMessage({
           type: "content:startTranslation",
           generation: currentSession.generation,
@@ -322,9 +331,10 @@ export default defineContentScript({
             : {
                 cropBoundsInSource: scope === "region" ? manualSelection : undefined,
               }),
-          sourceLang,
+          sourceLang: effectiveSourceLang,
           readingDirection: effectiveReadingDirection,
           cleaning,
+          priority: effectivePriority,
         });
 
         if (!res.ok && res.code === "context_invalidated") {
@@ -389,38 +399,54 @@ export default defineContentScript({
       if (destroyed || contextInvalidated || !autoScrollTranslate || scope === "region") {
         return;
       }
-      const concurrencyLimit = scope === "chapter" ? MAX_CONCURRENT_CHAPTER_PANELS : 1;
-      const availableSlots = concurrencyLimit - inFlightSourceIds.size;
-      if (availableSlots <= 0) {
-        return;
-      }
-
+      const baseLimit = scope === "chapter" ? MAX_CONCURRENT_CHAPTER_PANELS : 1;
+      const availableSlots = baseLimit - inFlightSourceIds.size;
       const translatedIds = getTranslatedIdsForCurrentGen();
-      const targets: RegisteredImageDescriptor[] =
-        scope === "chapter"
-          ? selectNextChapterTargets(
-              latestDescriptors,
-              (id) => scanner.getElementById(id),
-              {
-                translatedIds,
-                failedIds: failedSourceIds,
-                inFlightIds: inFlightSourceIds,
-              },
-              undefined,
-              availableSlots,
-            )
-          : (() => {
-              const one = selectNextAutoScrollTarget(
-                latestDescriptors,
-                (id) => scanner.getElementById(id),
-                {
-                  translatedIds,
-                  failedIds: failedSourceIds,
-                  inFlightIds: inFlightSourceIds,
-                },
-              );
-              return one ? [one] : [];
-            })();
+
+      let targets: RegisteredImageDescriptor[] = [];
+      if (scope === "chapter") {
+        if (availableSlots > 0) {
+          targets = selectNextChapterTargets(
+            latestDescriptors,
+            (id) => scanner.getElementById(id),
+            {
+              translatedIds,
+              failedIds: failedSourceIds,
+              inFlightIds: inFlightSourceIds,
+            },
+            undefined,
+            availableSlots,
+          );
+        } else if (inFlightSourceIds.size < baseLimit + MAX_VISIBLE_FAST_LANE_EXTRA) {
+          // Fast-lane: if user scrolled onto untranslated visible panels while background
+          // panels are in flight, start translating the visible panel immediately.
+          const fastLaneSlots = baseLimit + MAX_VISIBLE_FAST_LANE_EXTRA - inFlightSourceIds.size;
+          targets = selectNextChapterTargets(
+            latestDescriptors,
+            (id) => scanner.getElementById(id),
+            {
+              translatedIds,
+              failedIds: failedSourceIds,
+              inFlightIds: inFlightSourceIds,
+            },
+            undefined,
+            fastLaneSlots,
+          ).filter((desc) => isDescriptorVisible(desc, scanner.getElementById(desc.id)));
+        }
+      } else if (availableSlots > 0) {
+        const one = selectNextAutoScrollTarget(
+          latestDescriptors,
+          (id) => scanner.getElementById(id),
+          {
+            translatedIds,
+            failedIds: failedSourceIds,
+            inFlightIds: inFlightSourceIds,
+          },
+        );
+        if (one) {
+          targets = [one];
+        }
+      }
 
       if (targets.length === 0) {
         render();
@@ -429,7 +455,12 @@ export default defineContentScript({
 
       const token = runToken;
       for (const target of targets) {
-        void translateTarget(target, { manual: false, token }).then((outcome) => {
+        const visibleNow = isDescriptorVisible(target, scanner.getElementById(target.id));
+        void translateTarget(target, {
+          manual: false,
+          token,
+          priority: visibleNow ? "visible" : "background",
+        }).then((outcome) => {
           if (
             destroyed ||
             contextInvalidated ||
@@ -511,6 +542,7 @@ export default defineContentScript({
       failedSourceIds.clear();
       retryCountsBySourceId.clear();
       clearPendingRetryTimers();
+      sessionDetectedLang = null;
 
       if (scope === "chapter") {
         // Re-translate visible panels if the user explicitly clicked Translate again after all panels finished
@@ -594,6 +626,16 @@ export default defineContentScript({
         job.status === "completed" &&
         !job.error &&
         !mergedRegions.some((r) => r.status === "failed");
+      if (
+        isCleanCompleted &&
+        sourceLang === "auto" &&
+        mergedRegions.length > 0 &&
+        (job.detectedLanguage === "ja" ||
+          job.detectedLanguage === "ko" ||
+          job.detectedLanguage === "zh")
+      ) {
+        sessionDetectedLang = job.detectedLanguage;
+      }
       resultsBySourceId.set(job.sourceId, {
         generation: job.generation,
         completed: isCleanCompleted,
@@ -739,7 +781,10 @@ export default defineContentScript({
           }).then((res) => handleJobResponse(res, sourceId));
         },
         onChangeProps: (patch) => {
-          if (patch.sourceLang !== undefined) sourceLang = patch.sourceLang;
+          if (patch.sourceLang !== undefined) {
+            sourceLang = patch.sourceLang;
+            sessionDetectedLang = null;
+          }
           if (patch.readingDirection !== undefined) readingDirection = patch.readingDirection;
           if (patch.cleaning !== undefined) cleaning = patch.cleaning;
           if (patch.scope !== undefined) scope = patch.scope;
@@ -989,6 +1034,7 @@ export default defineContentScript({
       },
       onSpaNavigation: () => {
         runToken += 1;
+        sessionDetectedLang = null;
         resultsBySourceId.clear();
         failedSourceIds.clear();
         retryCountsBySourceId.clear();
@@ -1136,6 +1182,7 @@ export default defineContentScript({
         currentSession = payload.session;
         if (generationChanged) {
           runToken += 1;
+          sessionDetectedLang = null;
           inFlightSourceIds.clear();
           failedSourceIds.clear();
           chapterCancelled = false;

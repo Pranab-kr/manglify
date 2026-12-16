@@ -63,20 +63,13 @@ export const OptionsApp: React.FC = () => {
 
   // Worker draft state
   const [workerUrl, setWorkerUrl] = useState("http://127.0.0.1:8000");
-  const [workerRoute, setWorkerRoute] = useState<ProviderRoute>("loopback");
-  const [workerTokenDraft, setWorkerTokenDraft] = useState("");
   const [workerHealthOut, setWorkerHealthOut] = useState<string>("");
   const [workerHealthOk, setWorkerHealthOk] = useState<boolean | null>(null);
-
-  // Pairing draft state
-  const [pairOriginDraft, setPairOriginDraft] = useState("");
-  const [pairLabelDraft, setPairLabelDraft] = useState("Desktop PC");
 
   // Provider draft state
   const [selectedPresetId, setSelectedPresetId] = useState("ollama");
   const [providerUrlDraft, setProviderUrlDraft] = useState("http://localhost:11434/v1");
   const [providerModelDraft, setProviderModelDraft] = useState("qwen2.5:7b");
-  const [providerRouteDraft, setProviderRouteDraft] = useState<ProviderRoute>("loopback");
   const [providerModeDraft, setProviderModeDraft] = useState<"text" | "vision">("text");
   const [providerKeyDraft, setProviderKeyDraft] = useState("");
   const [rememberRiskAck, setRememberRiskAck] = useState(false);
@@ -157,13 +150,11 @@ export const OptionsApp: React.FC = () => {
         });
         if (syncDrafts) {
           setWorkerUrl(snap.worker.baseUrl);
-          setWorkerRoute(snap.worker.route);
           setSelectedPresetId(snap.primaryProviderId);
           const primary = snap.providers[snap.primaryProviderId];
           if (primary) {
             setProviderUrlDraft(primary.baseUrl);
             setProviderModelDraft(primary.model);
-            setProviderRouteDraft(primary.route);
             setProviderModeDraft(primary.mode);
           }
           setFallbackProviderId(snap.fallbackProviderId ?? "");
@@ -297,9 +288,7 @@ export const OptionsApp: React.FC = () => {
   ): Promise<boolean> {
     if (!snapshot) return false;
     const cleanUrl = workerUrl.trim();
-    const inferredRoute: ProviderRoute =
-      workerRoute === "paired" ? "paired" : inferRouteFromUrl(cleanUrl);
-    setWorkerRoute(inferredRoute);
+    const inferredRoute: ProviderRoute = inferRouteFromUrl(cleanUrl);
 
     // Non-loopback worker origins require browser host permission in this click handler
     if ((options.requestHostPermission || !isLoopbackUrl(cleanUrl)) && !isLoopbackUrl(cleanUrl)) {
@@ -335,14 +324,6 @@ export const OptionsApp: React.FC = () => {
     if (!res.ok) {
       showNotice(res.message, "error");
       return false;
-    }
-    if (workerTokenDraft.trim()) {
-      await sendExtensionMessage({
-        type: "ui:setWorkerToken",
-        origin: cleanUrl,
-        token: workerTokenDraft.trim(),
-      });
-      setWorkerTokenDraft("");
     }
     if (options.grantConsent) {
       await sendExtensionMessage({
@@ -380,17 +361,6 @@ export const OptionsApp: React.FC = () => {
     }
   }
 
-  async function saveWorkerToken(): Promise<void> {
-    await sendExtensionMessage({
-      type: "ui:setWorkerToken",
-      origin: workerUrl.trim(),
-      token: workerTokenDraft,
-    });
-    setWorkerTokenDraft("");
-    showNotice("Paired OCR token saved.", "ok");
-    await loadState();
-  }
-
   async function commitProviderSettings(
     options: { grantConsent?: boolean; requestHostIfRemote?: boolean } = {},
   ): Promise<boolean> {
@@ -410,9 +380,7 @@ export const OptionsApp: React.FC = () => {
       return false;
     }
 
-    const inferredRoute: ProviderRoute =
-      providerRouteDraft === "paired" ? "paired" : inferRouteFromUrl(cleanUrl);
-    setProviderRouteDraft(inferredRoute);
+    const inferredRoute: ProviderRoute = inferRouteFromUrl(cleanUrl);
 
     // Chrome/Edge/Firefox MV3 background fetch needs host permission for remote HTTPS origins!
     // Must be called directly inside this user click handler before awaiting unrelated messages.
@@ -865,12 +833,10 @@ export const OptionsApp: React.FC = () => {
                 if (existing) {
                   setProviderUrlDraft(existing.baseUrl);
                   setProviderModelDraft(existing.model);
-                  setProviderRouteDraft(existing.route);
                   setProviderModeDraft(existing.mode);
                 } else if (preset) {
                   setProviderUrlDraft(preset.baseUrl);
                   setProviderModelDraft(preset.defaultModel);
-                  setProviderRouteDraft(preset.route);
                   setProviderModeDraft(preset.mode);
                 }
               }}
@@ -892,9 +858,7 @@ export const OptionsApp: React.FC = () => {
               placeholder="https://api.openai.com/v1"
               value={providerUrlDraft}
               onChange={(e) => {
-                const nextUrl = e.target.value;
-                setProviderUrlDraft(nextUrl);
-                setProviderRouteDraft(inferRouteFromUrl(nextUrl));
+                setProviderUrlDraft(e.target.value);
               }}
               className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-slate-100"
             />
@@ -929,7 +893,9 @@ export const OptionsApp: React.FC = () => {
             <span className="font-medium">
               API Key{" "}
               <span className="font-normal text-slate-500">
-                {providerRouteDraft === "loopback" ? "(optional for local AI)" : ""}
+                {inferRouteFromUrl(providerUrlDraft) === "loopback"
+                  ? "(optional for local AI)"
+                  : ""}
               </span>
             </span>
             <div className="flex gap-2">
@@ -1116,7 +1082,6 @@ export const OptionsApp: React.FC = () => {
               value={workerUrl}
               onChange={(e) => {
                 setWorkerUrl(e.target.value);
-                setWorkerRoute(inferRouteFromUrl(e.target.value));
               }}
               className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-slate-100"
             />
@@ -1281,18 +1246,17 @@ export const OptionsApp: React.FC = () => {
           data-testid="options-advanced-toggle"
           className="cursor-pointer select-none text-sm font-bold text-slate-200 hover:text-white"
         >
-          Advanced Settings (Network Mode, Paired PC, Prompt, Glossaries, Privacy &amp; Backup)
+          Advanced Settings (Network Mode, Prompt, Glossaries, Privacy &amp; Backup)
         </summary>
 
         <div className="mt-4 flex flex-col gap-5">
           {/* Network Mode */}
           <div>
             <h3 className="font-semibold text-white">Network Access</h3>
-            <div className="mt-2 grid grid-cols-1 md:grid-cols-3 gap-2.5">
+            <div className="mt-2 grid grid-cols-1 md:grid-cols-2 gap-2.5">
               {(
                 [
                   ["local-only", "Local only", "Only allow services running on this PC."],
-                  ["paired", "Paired PC", "Allow local services and a paired PC over HTTPS."],
                   ["online", "Online", "Allow approved cloud AI providers over HTTPS."],
                 ] as const
               ).map(([mode, label, desc]) => (
@@ -1316,35 +1280,9 @@ export const OptionsApp: React.FC = () => {
             </div>
           </div>
 
-          {/* Technical Route, Quality, Prompt & Test Preview */}
+          {/* Quality, Prompt & Test Preview */}
           <div className="border-t border-slate-800 pt-4 flex flex-col gap-3">
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-              <label className="flex flex-col gap-1 text-slate-300">
-                OCR Route
-                <select
-                  data-testid="options-worker-route"
-                  value={workerRoute}
-                  onChange={(e) => setWorkerRoute(e.target.value as ProviderRoute)}
-                  className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-slate-100"
-                >
-                  <option value="loopback">Local PC</option>
-                  <option value="paired">Paired PC (HTTPS)</option>
-                  <option value="cloud">Remote HTTPS</option>
-                </select>
-              </label>
-              <label className="flex flex-col gap-1 text-slate-300">
-                AI Route
-                <select
-                  data-testid="options-provider-route"
-                  value={providerRouteDraft}
-                  onChange={(e) => setProviderRouteDraft(e.target.value as ProviderRoute)}
-                  className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-slate-100"
-                >
-                  <option value="loopback">Local PC</option>
-                  <option value="paired">Paired PC</option>
-                  <option value="cloud">Cloud HTTPS</option>
-                </select>
-              </label>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               <label className="flex flex-col gap-1 text-slate-300">
                 Translation Style
                 <select
@@ -1453,118 +1391,6 @@ export const OptionsApp: React.FC = () => {
                     Save Backup Consent
                   </button>
                 </div>
-              </div>
-            )}
-          </div>
-
-          {/* Paired Phone-to-PC Authentication */}
-          <div className="border-t border-slate-800 pt-4 flex flex-col gap-2">
-            <h3 className="font-semibold text-white">
-              Paired Phone-to-PC Connection ({snapshot.worker.hasToken ? "Token saved" : "No token"}
-              )
-            </h3>
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
-              <input
-                type="url"
-                data-testid="options-pair-origin"
-                placeholder="https://pc-pair.example:8443"
-                value={pairOriginDraft}
-                onChange={(e) => setPairOriginDraft(e.target.value)}
-                className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5"
-              />
-              <input
-                type="text"
-                data-testid="options-pair-label"
-                placeholder="Device label"
-                value={pairLabelDraft}
-                onChange={(e) => setPairLabelDraft(e.target.value)}
-                className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5"
-              />
-              <button
-                type="button"
-                data-testid="options-approve-pairing"
-                onClick={() => {
-                  if (!pairOriginDraft.trim()) return;
-                  void sendExtensionMessage({
-                    type: "ui:updateSettings",
-                    pairing: {
-                      origin: pairOriginDraft,
-                      deviceLabel: pairLabelDraft,
-                      approve: true,
-                    },
-                  }).then((res) => {
-                    showNotice(
-                      res.ok ? `Approved paired PC origin ${pairOriginDraft.trim()}.` : res.message,
-                      res.ok ? "ok" : "error",
-                    );
-                    void loadState();
-                  });
-                }}
-                className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 font-semibold hover:bg-slate-700"
-              >
-                Approve Paired PC
-              </button>
-            </div>
-            <div className="flex gap-2">
-              <input
-                type="password"
-                data-testid="options-worker-token"
-                placeholder="Paired OCR Bearer token (never exported)"
-                value={workerTokenDraft}
-                onChange={(e) => setWorkerTokenDraft(e.target.value)}
-                className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5"
-              />
-              <button
-                type="button"
-                data-testid="options-save-worker-token"
-                onClick={() => {
-                  void saveWorkerToken();
-                }}
-                className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 font-semibold hover:bg-slate-700"
-              >
-                Save Paired Token
-              </button>
-            </div>
-            {Object.values(snapshot.consents.pairings).length > 0 && (
-              <div className="flex flex-col gap-1.5 pt-1">
-                {Object.values(snapshot.consents.pairings).map((pair) => (
-                  <div
-                    key={pair.origin}
-                    className="flex items-center justify-between rounded border border-slate-800 bg-slate-950 px-3 py-2"
-                  >
-                    <div>
-                      <strong>{pair.deviceLabel}</strong> · <code>{pair.origin}</code> ·{" "}
-                      {pair.revoked ? "Revoked" : "Approved"}
-                    </div>
-                    {!pair.revoked && (
-                      <button
-                        type="button"
-                        data-testid="options-revoke-pairing"
-                        onClick={() => {
-                          void sendExtensionMessage({
-                            type: "ui:updateSettings",
-                            pairing: {
-                              origin: pair.origin,
-                              deviceLabel: pair.deviceLabel,
-                              approve: false,
-                            },
-                          }).then((res) => {
-                            showNotice(
-                              res.ok
-                                ? `Revoked pairing and cleared credentials for ${pair.origin}.`
-                                : res.message,
-                              res.ok ? "ok" : "error",
-                            );
-                            void loadState();
-                          });
-                        }}
-                        className="rounded border border-rose-800 bg-rose-950 px-2 py-1 text-[11px] text-rose-200 hover:bg-rose-900"
-                      >
-                        Revoke Pairing
-                      </button>
-                    )}
-                  </div>
-                ))}
               </div>
             )}
           </div>

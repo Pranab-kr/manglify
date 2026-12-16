@@ -271,6 +271,7 @@ export type ContentToBackgroundMessage =
       readingDirection?: ReadingDirection | undefined;
       cleaning?: Cleaning | undefined;
       edits?: RegionEditState[] | undefined;
+      priority?: "visible" | "background" | undefined;
     }
   | {
       type: "content:retryRegion";

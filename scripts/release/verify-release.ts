@@ -160,7 +160,6 @@ export function auditExtensionManifest(
   if (browser === "firefox") {
     const bss = manifest.browser_specific_settings as Record<string, unknown> | undefined;
     const gecko = bss?.gecko as Record<string, unknown> | undefined;
-    const geckoAndroid = bss?.gecko_android as Record<string, unknown> | undefined;
     if (!gecko || typeof gecko.id !== "string" || !gecko.id.includes("@")) {
       errors.push("Firefox browser_specific_settings.gecko.id is missing or invalid.");
     }
@@ -169,9 +168,9 @@ export function auditExtensionManifest(
         `Expected Firefox gecko.strict_min_version "140.0", got "${String(gecko?.strict_min_version)}".`,
       );
     }
-    if (geckoAndroid?.strict_min_version !== "142.0") {
+    if (bss?.gecko_android !== undefined) {
       errors.push(
-        `Expected Firefox gecko_android.strict_min_version "142.0", got "${String(geckoAndroid?.strict_min_version)}".`,
+        "Desktop-only Firefox manifest must not declare browser_specific_settings.gecko_android.",
       );
     }
     const dcp = gecko?.data_collection_permissions as Record<string, unknown> | undefined;

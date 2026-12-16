@@ -63,9 +63,6 @@ function buildMinimalValidZip(browser: "chrome" | "firefox"): Uint8Array {
                 optional: [],
               },
             },
-            gecko_android: {
-              strict_min_version: "142.0",
-            },
           },
         };
 

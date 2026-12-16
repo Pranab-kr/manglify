@@ -39,9 +39,9 @@ interface PendingBatchBucket {
   timer: ReturnType<typeof setTimeout> | null;
 }
 
-const DEFAULT_MAX_PANELS = 4;
-const DEFAULT_MAX_LINES = 24;
-const DEFAULT_MAX_CHARS = 2400;
+const DEFAULT_MAX_PANELS = 6;
+const DEFAULT_MAX_LINES = 32;
+const DEFAULT_MAX_CHARS = 3600;
 
 function lookupProvider(
   providers: ReadonlyMap<string, ProviderConfig> | Readonly<Record<string, ProviderConfig>>,
@@ -71,9 +71,6 @@ function buildCompatibilityKey(
     .sort((a, b) => a.source.localeCompare(b.source))
     .map((t) => `${t.source}=>${t.target}`)
     .join("|");
-  const contextSig = request.context
-    .map((c) => `${c.pageIndex}:${c.source}=>${c.translated}`)
-    .join("||");
   return JSON.stringify([
     sessionKey,
     translation.primaryProviderId,
@@ -92,7 +89,6 @@ function buildCompatibilityKey(
     request.readingDirection,
     request.glossary.seriesId,
     glossaryTerms,
-    contextSig,
   ]);
 }
 
@@ -346,7 +342,11 @@ export class CrossPanelTranslationBatcher {
           })
         : (() => {
             const combinedLines: Line[] = [];
+            const contextByPage = new Map<number, TranslatePageRequest["context"][number]>();
             for (const entry of entries) {
+              for (const ctxEntry of entry.request.context) {
+                contextByPage.set(ctxEntry.pageIndex, ctxEntry);
+              }
               for (const line of entry.request.lines) {
                 combinedLines.push({
                   id: namespaceLineId(entry.index, line.id),
@@ -354,6 +354,9 @@ export class CrossPanelTranslationBatcher {
                 });
               }
             }
+            const mergedContext = [...contextByPage.values()]
+              .sort((a, b) => a.pageIndex - b.pageIndex)
+              .slice(-3);
             const combinedRequest: TranslatePageRequest = {
               pageId: `batch-${entries.map((e) => e.request.pageId).join("+")}`,
               sourceLang: first.request.sourceLang,
@@ -361,7 +364,7 @@ export class CrossPanelTranslationBatcher {
               readingDirection: first.request.readingDirection,
               lines: combinedLines,
               glossary: first.request.glossary,
-              context: first.request.context,
+              context: mergedContext,
             };
             return translateWithRouter(
               combinedRequest,

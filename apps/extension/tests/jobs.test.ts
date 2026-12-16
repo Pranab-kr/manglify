@@ -1292,4 +1292,137 @@ describe("Extension job lifecycle, restart recovery, and paired PC routing", () 
     }
     expect(llmCalls).toBe(1);
   });
+
+  it("batches multiple chapter panels into a single LLM call even when their preceding context windows differ", async () => {
+    const { CrossPanelTranslationBatcher } = await import("../src/batcher.js");
+    const batcher = new CrossPanelTranslationBatcher();
+    let llmCalls = 0;
+    const seenLineCounts: number[] = [];
+
+    const mockFetch = vi.fn<typeof fetch>(async (_input, init) => {
+      llmCalls += 1;
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        messages?: Array<{ role: string; content: string }>;
+      };
+      const userMsg = body.messages?.find((m) => m.role === "user")?.content ?? "";
+      const payloadMatch = /\{[\s\S]*"lines"[\s\S]*\}/.exec(userMsg);
+      const parsed = JSON.parse(payloadMatch?.[0] ?? "{}") as {
+        lines?: Array<{ id: string; text: string }>;
+      };
+      const lines = parsed.lines ?? [];
+      seenLineCounts.push(lines.length);
+      return new Response(
+        JSON.stringify({
+          id: `batch-${llmCalls}`,
+          model: "qwen2.5:7b",
+          choices: [
+            {
+              index: 0,
+              message: {
+                role: "assistant",
+                content: JSON.stringify({
+                  lines: lines.map((l) => ({ id: l.id, text: `EN:${l.text}` })),
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+
+    const provider = {
+      id: "ollama",
+      revision: 1,
+      baseUrl: "http://127.0.0.1:11434/v1",
+      model: "qwen2.5:7b",
+      route: "loopback" as const,
+      mode: "text" as const,
+      jsonMode: "auto" as const,
+      timeoutMs: 10_000,
+      maxConcurrency: 2,
+    };
+    const translation = {
+      primaryProviderId: "ollama",
+      network: "local-only" as const,
+      quality: "balanced" as const,
+      prompt: "Translate naturally.",
+      promptVersion: "v1",
+    };
+    const ctx = {
+      network: "local-only" as const,
+      consents: new Map([
+        [
+          "ollama",
+          {
+            providerId: "ollama",
+            origin: "http://127.0.0.1:11434",
+            route: "loopback" as const,
+            allowVision: false,
+            revoked: false,
+            grantedAt: 1,
+          },
+        ],
+      ]),
+      resolveCredential: () => null,
+      fetchImpl: mockFetch,
+    };
+
+    const [r1, r2, r3] = await Promise.all([
+      batcher.dispatch(
+        {
+          pageId: "p1",
+          sourceLang: "ko",
+          targetLang: "en",
+          readingDirection: "vertical-strip",
+          lines: [{ id: "p1::b1", text: "하나" }],
+          glossary: { seriesId: "s1", terms: [] },
+          context: [{ pageIndex: 0, source: "이전", translated: "Before" }],
+        },
+        translation,
+        { ollama: provider },
+        ctx,
+        { sessionKey: "tab1:0:1", coalesceMs: 40 },
+      ),
+      batcher.dispatch(
+        {
+          pageId: "p2",
+          sourceLang: "ko",
+          targetLang: "en",
+          readingDirection: "vertical-strip",
+          lines: [{ id: "p2::b1", text: "둘" }],
+          glossary: { seriesId: "s1", terms: [] },
+          context: [
+            { pageIndex: 0, source: "이전", translated: "Before" },
+            { pageIndex: 1, source: "하나", translated: "One" },
+          ],
+        },
+        translation,
+        { ollama: provider },
+        ctx,
+        { sessionKey: "tab1:0:1", coalesceMs: 40 },
+      ),
+      batcher.dispatch(
+        {
+          pageId: "p3",
+          sourceLang: "ko",
+          targetLang: "en",
+          readingDirection: "vertical-strip",
+          lines: [{ id: "p3::b1", text: "셋" }],
+          glossary: { seriesId: "s1", terms: [] },
+          context: [{ pageIndex: 2, source: "둘", translated: "Two" }],
+        },
+        translation,
+        { ollama: provider },
+        ctx,
+        { sessionKey: "tab1:0:1", coalesceMs: 40 },
+      ),
+    ]);
+
+    expect(llmCalls).toBe(1);
+    expect(seenLineCounts).toEqual([3]);
+    expect(r1.responses[0]?.lines[0]?.text).toBe("EN:하나");
+    expect(r2.responses[0]?.lines[0]?.text).toBe("EN:둘");
+    expect(r3.responses[0]?.lines[0]?.text).toBe("EN:셋");
+  });
 });

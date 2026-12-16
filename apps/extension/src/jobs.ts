@@ -727,6 +727,7 @@ export class BackgroundOrchestrator {
     onlyRegionIds?: string[] | undefined;
     previousResult?: PageJobResult | undefined;
     bypassTranslationCache?: boolean | undefined;
+    priority?: "visible" | "background" | undefined;
   }): Promise<PageJobResult | { status: "blocked" | "rejected"; code: string; message: string }> {
     const sessKey = sessionKey(params.tabId, params.frameId);
     const session = this.sessions.get(sessKey);
@@ -1006,10 +1007,15 @@ export class BackgroundOrchestrator {
       }
     }
     const batchCoalesceMs =
-      (params.scope === "chapter" && ((regImages?.size ?? 0) >= 2 || activeForSession > 1)) ||
-      activeForSession > 1
-        ? 80
-        : 0;
+      params.priority === "visible"
+        ? activeForSession > 1
+          ? 120
+          : 0
+        : params.scope === "chapter" && ((regImages?.size ?? 0) >= 2 || activeForSession > 1)
+          ? 600
+          : activeForSession > 1
+            ? 150
+            : 0;
 
     const pipelineSettings: PagePipelineSettings = {
       profileId: EXTENSION_PROFILE_ID,
@@ -1461,6 +1467,7 @@ export class BackgroundOrchestrator {
           readingDirection: msg.readingDirection,
           cleaning: msg.cleaning,
           edits: msg.edits,
+          priority: msg.priority,
         });
         if ("status" in result && (result.status === "blocked" || result.status === "rejected")) {
           return { ok: false, code: result.code, message: result.message };

@@ -158,7 +158,7 @@ describe("OptionsApp paired PC revocation UI", () => {
     };
   });
 
-  it("displays approved paired origins and dispatches pairing revocation on click", async () => {
+  it("keeps desktop-only Advanced Settings free of mobile paired-PC and manual route controls", async () => {
     const { OptionsApp } = await import("../entrypoints/options/App.js");
     const container = document.getElementById("app") as HTMLElement;
     const root = createRoot(container);
@@ -170,27 +170,13 @@ describe("OptionsApp paired PC revocation UI", () => {
       await Promise.resolve();
     });
 
-    expect(container.textContent).toContain("Home Desktop PC");
-    expect(container.textContent).toContain("https://pc-pair.tail.ts.net:8443");
-
-    const revokeBtn = container.querySelector(
-      '[data-testid="options-revoke-pairing"]',
-    ) as HTMLButtonElement | null;
-    expect(revokeBtn).not.toBeNull();
-
-    await act(async () => {
-      revokeBtn?.click();
-      await Promise.resolve();
-    });
-
-    expect(
-      sentMessages.some(
-        (m) =>
-          m.type === "ui:updateSettings" &&
-          m.pairing?.origin === "https://pc-pair.tail.ts.net:8443" &&
-          m.pairing.approve === false,
-      ),
-    ).toBe(true);
+    expect(container.querySelector('[data-testid="network-mode-local-only"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="network-mode-online"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="network-mode-paired"]')).toBeNull();
+    expect(container.querySelector('[data-testid="options-worker-route"]')).toBeNull();
+    expect(container.querySelector('[data-testid="options-provider-route"]')).toBeNull();
+    expect(container.querySelector('[data-testid="options-pair-origin"]')).toBeNull();
+    expect(container.querySelector('[data-testid="options-worker-token"]')).toBeNull();
 
     await act(async () => {
       root.unmount();

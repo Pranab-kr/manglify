@@ -228,11 +228,24 @@ function isHandledPanelId(id: string, state: AutoScrollTargetState): boolean {
   );
 }
 
+export function isDescriptorVisible(
+  desc: RegisteredImageDescriptor,
+  el: HTMLElement | undefined,
+  viewportHeight = typeof window !== "undefined" ? window.innerHeight || 0 : 0,
+): boolean {
+  const vh = viewportHeight > 0 ? viewportHeight : 900;
+  const rect = el ? el.getBoundingClientRect() : null;
+  const top = rect ? rect.top : desc.rect.y;
+  const height = rect && rect.height > 0 ? rect.height : desc.rect.height;
+  return height > 0 && top + height > 24 && top < vh - 24;
+}
+
 /**
  * Pick up to `maxCount` untranslated panels across the entire chapter, prioritizing:
  * 1. Currently visible panels (top-to-bottom reading order)
- * 2. Upcoming panels below the viewport (top-to-bottom)
- * 3. Remaining panels above the viewport (closest to viewport first)
+ * 2. Immediate lookahead panels right below the viewport (within 2.5x viewport height)
+ * 3. Missed/scrolled-past panels above the viewport (closest to viewport first)
+ * 4. Remaining far-offscreen panels below the viewport (top-to-bottom)
  */
 export function selectNextChapterTargets(
   descriptors: readonly RegisteredImageDescriptor[],
@@ -246,9 +259,11 @@ export function selectNextChapterTargets(
   }
 
   const vh = viewportHeight > 0 ? viewportHeight : 900;
+  const nearBelowLimit = vh * 3.0;
   const visible: Array<{ desc: RegisteredImageDescriptor; top: number }> = [];
-  const below: Array<{ desc: RegisteredImageDescriptor; top: number }> = [];
+  const nearBelow: Array<{ desc: RegisteredImageDescriptor; top: number }> = [];
   const above: Array<{ desc: RegisteredImageDescriptor; dist: number }> = [];
+  const farBelow: Array<{ desc: RegisteredImageDescriptor; top: number }> = [];
 
   for (const desc of descriptors) {
     if (isHandledPanelId(desc.id, state)) {
@@ -265,21 +280,25 @@ export function selectNextChapterTargets(
 
     if (bottom > 24 && top < vh - 24) {
       visible.push({ desc, top });
-    } else if (top >= vh - 24) {
-      below.push({ desc, top });
-    } else {
+    } else if (top >= vh - 24 && top < nearBelowLimit) {
+      nearBelow.push({ desc, top });
+    } else if (bottom <= 24) {
       above.push({ desc, dist: Math.abs(bottom) });
+    } else {
+      farBelow.push({ desc, top });
     }
   }
 
   visible.sort((a, b) => a.top - b.top);
-  below.sort((a, b) => a.top - b.top);
+  nearBelow.sort((a, b) => a.top - b.top);
   above.sort((a, b) => a.dist - b.dist);
+  farBelow.sort((a, b) => a.top - b.top);
 
   const ordered: RegisteredImageDescriptor[] = [
     ...visible.map((v) => v.desc),
-    ...below.map((v) => v.desc),
+    ...nearBelow.map((v) => v.desc),
     ...above.map((v) => v.desc),
+    ...farBelow.map((v) => v.desc),
   ];
   return ordered.slice(0, maxCount);
 }

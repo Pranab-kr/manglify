@@ -35,7 +35,7 @@ Manglify lets readers translate Japanese manga, Korean manhwa, and Chinese (Simp
 ## 2. Firefox Add-ons (AMO) Listing Draft
 
 - **Add-on ID**: `manglify@manglify.app`
-- **Minimum Versions**: Firefox Desktop `140.0+` (`gecko.strict_min_version`), Firefox Android `142.0+` (`gecko_android.strict_min_version`)
+- **Minimum Versions**: Firefox Desktop `140.0+` (`gecko.strict_min_version`, desktop-only)
 - **Package Artifact**: `apps/extension/.output/manglifyextension-0.1.0-firefox.zip` (unsigned MV3 archive)
 - **Reviewer Source Archive**: `.release-output/manglify-v0.1.0-source.tar.gz` (full workspace source including `@manglify/shared`, excluding `.env`, model weights, `node_modules`, and `.venv`)
 
