@@ -291,6 +291,10 @@ describe("Page pipeline orchestration (translateSource)", () => {
     let translationRequests = 0;
     const translatedPayloads: Array<Array<{ id: string; text: string }>> = [];
     let releaseLateTranslation!: (res: Response) => void;
+    let markLateTranslationEntered!: () => void;
+    const lateTranslationEntered = new Promise<void>((resolve) => {
+      markLateTranslationEntered = resolve;
+    });
     let holdSecondTranslation = false;
 
     const fakeFetch: typeof fetch = async (input, init) => {
@@ -316,6 +320,7 @@ describe("Page pipeline orchestration (translateSource)", () => {
         if (holdSecondTranslation) {
           return await new Promise<Response>((resolve) => {
             releaseLateTranslation = resolve;
+            markLateTranslationEntered();
           });
         }
         return chatLinesResponse(envelope.lines.map((l) => ({ id: l.id, text: `EN(${l.text})` })));
@@ -391,8 +396,8 @@ describe("Page pipeline orchestration (translateSource)", () => {
       settings,
     );
 
-    // Wait microtask turn for fetch to enter hold
-    await new Promise((r) => setTimeout(r, 10));
+    // Wait deterministically until fetch enters the held translation branch
+    await lateTranslationEntered;
     editRevisions.set(r1Id, 2);
     manualEditDuringFlight = true;
     expect(manualEditDuringFlight).toBe(true);

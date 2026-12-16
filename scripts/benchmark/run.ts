@@ -925,6 +925,14 @@ async function runFortyImageMobileScenario(): Promise<{
     const p1Done = new Promise<void>((res) => {
       releasePage1 = res;
     });
+    let markP1Translating!: () => void;
+    const p1Translating = new Promise<void>((res) => {
+      markP1Translating = res;
+    });
+    let markP2InOcr!: () => void;
+    const p2InOcr = new Promise<void>((res) => {
+      markP2InOcr = res;
+    });
 
     const handles = entries.slice(1).map((e, idx) => {
       const p = idx + 1;
@@ -939,8 +947,9 @@ async function runFortyImageMobileScenario(): Promise<{
           startedOcr.push(p);
           if (signal.aborted) throw new DOMException("Aborted", "AbortError");
           if (p === 1) {
-            await new Promise<void>((r) => setTimeout(r, 1));
+            await Promise.resolve();
           } else if (p !== 10) {
+            if (p === 2) markP2InOcr();
             await new Promise<void>((_resolve, reject) => {
               signal.addEventListener("abort", () =>
                 reject(new DOMException("Aborted", "AbortError")),
@@ -951,6 +960,7 @@ async function runFortyImageMobileScenario(): Promise<{
         },
         runTranslate: async ({ ocrResult, markProviderAccepted }) => {
           if (p === 1) {
+            markP1Translating();
             await p1Done;
           }
           markProviderAccepted();
@@ -962,7 +972,7 @@ async function runFortyImageMobileScenario(): Promise<{
       });
     });
 
-    await new Promise<void>((r) => setTimeout(r, 15));
+    await Promise.all([p1Translating, p2InOcr]);
     queue.jumpToPage({ chapterId: "mob-ch", tabId: "mob-tab", visiblePageIndex: 10 });
     releasePage1();
     await Promise.all(handles.map((h) => h.promise));
