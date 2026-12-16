@@ -21,6 +21,8 @@ import {
 } from "../../src/overlay.js";
 import type {
   ActiveTabSession,
+  ChromeTranslateDocumentRequest,
+  ChromeTranslateDocumentResponse,
   ExtensionResponse,
   RegisteredImageDescriptor,
   SanitizedJobMetadata,
@@ -33,6 +35,12 @@ import {
   selectNextChapterTargets,
   selectViewportReaderTargets,
 } from "../../src/scanner.js";
+import {
+  type ChromeSupportedSourceLang,
+  inferChromeSourceLanguage,
+  runChromeTranslatorSample,
+  translateLinesWithChromeBuiltin,
+} from "../../src/translator.js";
 
 interface ContentRuntimeGlobal {
   __manglifyContentActive?: {
@@ -142,6 +150,10 @@ export default defineContentScript({
       "rate_limit",
       "model_not_found",
       "invalid_request",
+      "chrome_translator_unsupported",
+      "chrome_translator_unavailable",
+      "chrome_pack_download_required",
+      "chrome_download_failed",
       "policy_denied",
       "consent_required",
       "tab_not_activated",
@@ -569,7 +581,17 @@ export default defineContentScript({
       });
       progress = job.progress;
       if (job.error) {
-        errorNotice = { code: job.error.code, message: job.error.message };
+        const packLang: ChromeSupportedSourceLang | undefined =
+          job.error.code === "chrome_pack_download_required"
+            ? inferChromeSourceLanguage(
+                job.detectedLanguage !== "unknown" ? job.detectedLanguage : sourceLang,
+              )
+            : undefined;
+        errorNotice = {
+          code: job.error.code,
+          message: job.error.message,
+          ...(packLang ? { chromePackLang: packLang } : {}),
+        };
       } else {
         errorNotice = null;
       }
@@ -857,6 +879,33 @@ export default defineContentScript({
             cdnOrigin,
           });
         },
+        onDownloadChromePack: (lang) => {
+          errorNotice = null;
+          chapterPausedMessage = `Downloading Chrome ${lang.toUpperCase()} language pack…`;
+          render();
+          void runChromeTranslatorSample(lang, {
+            onDownloadProgress: (pct) => {
+              chapterPausedMessage = `Downloading Chrome ${lang.toUpperCase()} language pack (${pct}%)…`;
+              render();
+            },
+          }).then((sampleRes) => {
+            if (!sampleRes.ok) {
+              chapterPausedMessage = sampleRes.message;
+              errorNotice = {
+                code: sampleRes.code,
+                message: sampleRes.message,
+                ...(sampleRes.code === "chrome_pack_download_required"
+                  ? { chromePackLang: lang }
+                  : {}),
+              };
+              render();
+              return;
+            }
+            chapterPausedMessage = undefined;
+            errorNotice = null;
+            void runTranslate();
+          });
+        },
       };
 
       reactRoot.render(mounted.renderElement(overlayProps));
@@ -959,21 +1008,39 @@ export default defineContentScript({
       void runTranslate();
     }
 
-    const messageListener = (rawMsg: unknown): void => {
+    const messageListener = (
+      rawMsg: unknown,
+    ): Promise<ChromeTranslateDocumentResponse> | undefined => {
       if (!rawMsg || typeof rawMsg !== "object") return;
-      const msg = rawMsg as {
-        type?: string;
-        session?: ActiveTabSession;
-        scope?: TranslationScope;
-        openInspect?: boolean;
-        autoTranslate?: boolean;
-      };
+      const msg = rawMsg as
+        | {
+            type?: "bg:sessionActivated";
+            session?: ActiveTabSession;
+            scope?: TranslationScope;
+            openInspect?: boolean;
+            autoTranslate?: boolean;
+          }
+        | ChromeTranslateDocumentRequest;
       if (msg.type === "bg:sessionActivated" && msg.session) {
         winGlobal.__manglifyContentActive?.applyActivation({
           session: msg.session,
           scope: msg.scope,
           openInspect: msg.openInspect,
           autoTranslate: msg.autoTranslate,
+        });
+        return;
+      }
+      if (msg.type === "bg:chromeTranslateLines") {
+        if (msg.generation !== currentSession.generation) {
+          return Promise.resolve({
+            ok: false,
+            code: "stale_generation",
+            message: "Page session changed before on-device translation started.",
+          });
+        }
+        return translateLinesWithChromeBuiltin({
+          sourceLang: msg.sourceLang,
+          lines: msg.lines,
         });
       }
     };

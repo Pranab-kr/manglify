@@ -46,6 +46,7 @@ export interface OverlayErrorNotice {
   code: string;
   message: string;
   blockedCdnOrigin?: string | undefined;
+  chromePackLang?: "ja" | "ko" | "zh" | undefined;
 }
 
 export interface ChapterProgressSummary {
@@ -108,6 +109,7 @@ export interface OverlayControllerProps {
   onRetryInterruptedJob: (jobId: string) => void;
   onRequestCdnPermission?: ((origin: string) => void) | undefined;
   onOpenOptions?: (() => void) | undefined;
+  onDownloadChromePack?: ((lang: "ja" | "ko" | "zh") => void) | undefined;
 }
 
 export function clampFabPosition(
@@ -872,6 +874,28 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
                     style={{ ...btnPrimaryStyle, marginTop: "8px", width: "100%" }}
                   >
                     Allow Images from {cdnOrigin}
+                  </button>
+                );
+              })()}
+              {(() => {
+                const packLang = props.errorNotice?.chromePackLang;
+                if (
+                  props.errorNotice?.code !== "chrome_pack_download_required" ||
+                  !packLang ||
+                  !props.onDownloadChromePack
+                ) {
+                  return null;
+                }
+                const label =
+                  packLang === "ko" ? "Korean" : packLang === "zh" ? "Chinese" : "Japanese";
+                return (
+                  <button
+                    type="button"
+                    data-testid="download-chrome-pack-btn"
+                    onClick={() => props.onDownloadChromePack?.(packLang)}
+                    style={{ ...btnPrimaryStyle, marginTop: "8px", width: "100%" }}
+                  >
+                    Download {label} Pack &amp; Retry
                   </button>
                 );
               })()}

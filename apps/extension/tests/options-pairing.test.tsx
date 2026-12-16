@@ -42,6 +42,13 @@ vi.mock("../src/browser-adapter.js", () => ({
         metrics: {},
       };
     }
+    if (msg.type === "ui:updateSettings" && msg.translationEngine) {
+      mockSnapshot = {
+        ...mockSnapshot,
+        translationEngine: msg.translationEngine,
+      };
+      return { ok: true, kind: "ack" };
+    }
     if (msg.type === "ui:updateSettings" && msg.pairing) {
       const origin = msg.pairing.origin;
       const existing = mockSnapshot.consents.pairings[origin];
@@ -103,6 +110,7 @@ describe("OptionsApp paired PC revocation UI", () => {
       network: "paired",
       quality: "balanced",
       prompt: "Translate dialogue.",
+      translationEngine: "ai-provider",
       primaryProviderId: "ollama",
       rememberCredentials: false,
       cacheEnabled: true,
@@ -270,5 +278,72 @@ describe("OptionsApp paired PC revocation UI", () => {
     await act(async () => {
       root.unmount();
     });
+  });
+
+  it("lets users switch to Chrome Built-in Translator and run a user-activated sample without an API key", async () => {
+    const mockTranslator = {
+      async availability() {
+        return "available" as const;
+      },
+      async create() {
+        return {
+          async translate() {
+            return "Good morning! Nice to meet you today too.";
+          },
+          destroy() {},
+        };
+      },
+    };
+    const prevTranslator = (globalThis as { Translator?: unknown }).Translator;
+    (globalThis as { Translator?: unknown }).Translator = mockTranslator;
+
+    try {
+      const { OptionsApp } = await import("../entrypoints/options/App.js");
+      const container = document.getElementById("app") as HTMLElement;
+      const root = createRoot(container);
+
+      await act(async () => {
+        root.render(<OptionsApp />);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const chromeEngineBtn = container.querySelector(
+        '[data-testid="options-engine-chrome"]',
+      ) as HTMLButtonElement;
+      await act(async () => {
+        chromeEngineBtn.click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(
+        sentMessages.some(
+          (m) => m.type === "ui:updateSettings" && m.translationEngine === "chrome-builtin",
+        ),
+      ).toBe(true);
+
+      const sampleBtn = container.querySelector(
+        '[data-testid="options-chrome-sample-btn"]',
+      ) as HTMLButtonElement;
+      await act(async () => {
+        sampleBtn.click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const sampleOut = container.querySelector('[data-testid="options-chrome-sample-result"]');
+      expect(sampleOut?.textContent).toContain("Good morning! Nice to meet you today too.");
+
+      await act(async () => {
+        root.unmount();
+      });
+    } finally {
+      if (prevTranslator === undefined) {
+        delete (globalThis as { Translator?: unknown }).Translator;
+      } else {
+        (globalThis as { Translator?: unknown }).Translator = prevTranslator;
+      }
+    }
   });
 });

@@ -4,6 +4,8 @@ import {
   fetchModels,
   type ProviderClientContext,
   type ProviderConfig,
+  ProviderPolicyError,
+  type RouterTranslationResult,
   resolveProviderUrls,
   testConnection,
 } from "@manglify/shared/ai";
@@ -57,6 +59,8 @@ import type {
   ActivationMethod,
   ActiveTabSession,
   BrowserApiAdapter,
+  ChromeTranslateDocumentRequest,
+  ChromeTranslateDocumentResponse,
   ExtensionResponse,
   ExtensionRuntimeMessage,
   LocalPixelPayload,
@@ -146,6 +150,16 @@ function isInFlightStatus(status: SanitizedJobMetadata["status"]): boolean {
     status === "translating" ||
     status === "rendering"
   );
+}
+
+class ChromeDocumentTranslationError extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = "ChromeDocumentTranslationError";
+    this.code = code;
+  }
 }
 
 export class BackgroundOrchestrator {
@@ -832,7 +846,9 @@ export class BackgroundOrchestrator {
     });
 
     const workerCfg = this.registry.getWorkerConfig();
-    const translationSettings = this.registry.getTranslationSettings();
+    const translationEngine = this.registry.getTranslationEngine();
+    const isChromeBuiltin = translationEngine === "chrome-builtin";
+    const baseTranslationSettings = this.registry.getTranslationSettings();
     const effectiveOptions = {
       sourceLang: params.sourceLang ?? workerCfg.options.sourceLang,
       readingDirection: params.readingDirection ?? workerCfg.options.readingDirection,
@@ -841,9 +857,55 @@ export class BackgroundOrchestrator {
 
     const { context, providers, routingFetch } = this.buildProviderContext(controller.signal);
 
-    // Check paired provider requirements before calling pipeline if primary is paired
-    const primaryProvider = providers[translationSettings.primaryProviderId];
-    if (primaryProvider?.route === "paired") {
+    const CHROME_BUILTIN_PROVIDER_ID = "chrome-builtin";
+    const CHROME_BUILTIN_MODEL = "chrome-translator-v1";
+    const chromeBuiltinProvider: ProviderConfig = {
+      id: CHROME_BUILTIN_PROVIDER_ID,
+      revision: 1,
+      baseUrl: "http://127.0.0.1/chrome-builtin",
+      model: CHROME_BUILTIN_MODEL,
+      route: "loopback",
+      mode: "text",
+      jsonMode: "off",
+      timeoutMs: 60_000,
+      maxConcurrency: 1,
+    };
+
+    const effectiveTranslationSettings = isChromeBuiltin
+      ? {
+          ...baseTranslationSettings,
+          primaryProviderId: CHROME_BUILTIN_PROVIDER_ID,
+          fallbackProviderId: undefined,
+        }
+      : baseTranslationSettings;
+
+    const effectiveProviders: Record<string, ProviderConfig> = isChromeBuiltin
+      ? { [CHROME_BUILTIN_PROVIDER_ID]: chromeBuiltinProvider }
+      : providers;
+
+    const effectiveProviderContext: ProviderClientContext = isChromeBuiltin
+      ? {
+          ...context,
+          consents: new Map([
+            [
+              CHROME_BUILTIN_PROVIDER_ID,
+              {
+                providerId: CHROME_BUILTIN_PROVIDER_ID,
+                origin: "http://127.0.0.1",
+                route: "loopback",
+                allowVision: false,
+                revoked: false,
+                grantedAt: this.now(),
+              },
+            ],
+          ]),
+          resolveCredential: () => null,
+        }
+      : context;
+
+    // Check paired provider requirements before calling pipeline if primary is paired (AI provider path only)
+    const primaryProvider = effectiveProviders[effectiveTranslationSettings.primaryProviderId];
+    if (!isChromeBuiltin && primaryProvider?.route === "paired") {
       try {
         this.registry.verifyPairedProviderAccess(primaryProvider);
       } catch (err) {
@@ -960,20 +1022,101 @@ export class BackgroundOrchestrator {
         authToken: workerAuthToken,
         timeoutMs: workerCfg.timeoutMs,
       },
-      translation: translationSettings,
-      providers,
-      providerContext: context,
+      translation: effectiveTranslationSettings,
+      providers: effectiveProviders,
+      providerContext: effectiveProviderContext,
       cache: this.cacheStore,
       fetchImpl: routingFetch,
-      translateRequestDispatcher: (req, tr, provs, ctx, sig) =>
-        this.translationBatcher.dispatch(
-          req,
-          tr,
-          provs,
-          ctx,
-          { sessionKey: batchSessionKey, coalesceMs: batchCoalesceMs },
-          sig,
-        ),
+      translateRequestDispatcher: isChromeBuiltin
+        ? async (req, _tr, _provs, _ctx, sig): Promise<RouterTranslationResult> => {
+            if (sig?.aborted) {
+              throw new ProviderPolicyError("aborted", "Translation request aborted.");
+            }
+            if (!this.browserApi.tabs.sendMessage) {
+              throw new ChromeDocumentTranslationError(
+                "chrome_translator_unsupported",
+                "Active tab messaging is unavailable for Chrome's on-device Translator.",
+              );
+            }
+            const docReq: ChromeTranslateDocumentRequest = {
+              type: "bg:chromeTranslateLines",
+              generation: params.generation,
+              sourceLang: req.sourceLang,
+              lines: req.lines,
+            };
+            const rawReply = (await this.browserApi.tabs.sendMessage(params.tabId, docReq, {
+              frameId: params.frameId,
+            })) as ChromeTranslateDocumentResponse | undefined;
+            if (!rawReply || typeof rawReply !== "object") {
+              throw new ChromeDocumentTranslationError(
+                "chrome_translator_unsupported",
+                "Could not reach the active tab for Chrome on-device translation. Refresh the tab and try again.",
+              );
+            }
+            if (!rawReply.ok) {
+              throw new ChromeDocumentTranslationError(rawReply.code, rawReply.message);
+            }
+            const byId = new Map(rawReply.lines.map((l) => [l.id, l.text]));
+            const provenanceById: RouterTranslationResult["provenanceById"] = {};
+            const linesOut: Array<{ id: string; text: string }> = [];
+            const failuresOut: Array<{ id: string; code: "missing" }> = [];
+            for (const reqLine of req.lines) {
+              const text = byId.get(reqLine.id);
+              if (text !== undefined && text.trim().length > 0) {
+                linesOut.push({ id: reqLine.id, text });
+                provenanceById[reqLine.id] = {
+                  id: reqLine.id,
+                  providerId: CHROME_BUILTIN_PROVIDER_ID,
+                  model: CHROME_BUILTIN_MODEL,
+                  status: "translated",
+                  text,
+                };
+              } else {
+                failuresOut.push({ id: reqLine.id, code: "missing" });
+                provenanceById[reqLine.id] = {
+                  id: reqLine.id,
+                  providerId: CHROME_BUILTIN_PROVIDER_ID,
+                  model: CHROME_BUILTIN_MODEL,
+                  status: "failed",
+                  failureCode: "missing",
+                };
+              }
+            }
+            return {
+              responses: [
+                {
+                  providerId: CHROME_BUILTIN_PROVIDER_ID,
+                  model: CHROME_BUILTIN_MODEL,
+                  lines: linesOut,
+                  failures: failuresOut,
+                },
+              ],
+              provenanceById,
+              diagnosticsByProvider: [
+                {
+                  totalAttempts: 1,
+                  batchCount: 1,
+                  unknownIds: [],
+                  duplicateIds: [],
+                  emptyLineIds: [],
+                  truncatedResponses: 0,
+                  strippedOptionalParameters: [],
+                  requiresGeometryReview: false,
+                  usage: { costEstimate: "unavailable" },
+                },
+              ],
+              switchedToFallback: false,
+            };
+          }
+        : (req, tr, provs, ctx, sig) =>
+            this.translationBatcher.dispatch(
+              req,
+              tr,
+              provs,
+              ctx,
+              { sessionKey: batchSessionKey, coalesceMs: batchCoalesceMs },
+              sig,
+            ),
       ...(params.onlyRegionIds ? { onlyRegionIds: params.onlyRegionIds } : {}),
       ...(params.previousResult ? { previousRegions: params.previousResult.regions } : {}),
       ...(params.bypassTranslationCache !== undefined
@@ -1132,6 +1275,7 @@ export class BackgroundOrchestrator {
       sitePreference: sitePref,
       settingsSummary: {
         network: snapshot.network,
+        translationEngine: snapshot.translationEngine,
         workerOrigin: snapshot.worker.origin,
         workerConsent: snapshot.worker.consentGranted,
         providerOrigin: primary?.origin ?? "",
@@ -1632,6 +1776,9 @@ export class BackgroundOrchestrator {
       }
 
       case "ui:updateSettings": {
+        if (msg.translationEngine !== undefined) {
+          await this.registry.setTranslationEngine(msg.translationEngine);
+        }
         if (msg.translation) {
           await this.registry.updateTranslationSettings(msg.translation);
         }

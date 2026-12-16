@@ -46,6 +46,7 @@ import type {
   SanitizedProviderSummary,
   SenderInfo,
   SitePreference,
+  TranslationEngine,
   WorkerConfig,
 } from "./protocol.js";
 
@@ -180,6 +181,7 @@ interface PersistedSettingsPayload {
   network: NetworkMode;
   quality: QualityPresetName;
   prompt: string;
+  translationEngine?: TranslationEngine | undefined;
   primaryProviderId: string;
   fallbackProviderId?: string | undefined;
   rememberCredentials: boolean;
@@ -421,6 +423,7 @@ function createDefaultSettings(): PersistedSettingsPayload {
     network: "local-only",
     quality: "balanced",
     prompt: DEFAULT_TRANSLATION_PROMPT,
+    translationEngine: "ai-provider",
     primaryProviderId: "ollama",
     rememberCredentials: false,
     cacheEnabled: true,
@@ -742,6 +745,16 @@ export class PermissionRegistry {
 
   getNetworkMode(): NetworkMode {
     return this.settings.network;
+  }
+
+  getTranslationEngine(): TranslationEngine {
+    return this.settings.translationEngine === "chrome-builtin" ? "chrome-builtin" : "ai-provider";
+  }
+
+  async setTranslationEngine(engine: TranslationEngine): Promise<void> {
+    this.settings.translationEngine =
+      engine === "chrome-builtin" ? "chrome-builtin" : "ai-provider";
+    await this.saveSettings();
   }
 
   async setNetworkMode(network: NetworkMode): Promise<void> {
@@ -1538,6 +1551,7 @@ export class PermissionRegistry {
       network: this.settings.network,
       quality: this.settings.quality,
       prompt: this.settings.prompt,
+      translationEngine: this.getTranslationEngine(),
       primaryProviderId: this.settings.primaryProviderId,
       ...(this.settings.fallbackProviderId !== undefined
         ? { fallbackProviderId: this.settings.fallbackProviderId }

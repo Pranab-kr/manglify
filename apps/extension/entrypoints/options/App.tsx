@@ -24,7 +24,14 @@ import {
   requestOriginHostPermissionInUserGesture,
   sendExtensionMessage,
 } from "../../src/browser-adapter.js";
-import type { SanitizedExtensionSettingsSnapshot } from "../../src/protocol.js";
+import type { SanitizedExtensionSettingsSnapshot, TranslationEngine } from "../../src/protocol.js";
+import {
+  type ChromeSampleResult,
+  type ChromeSupportedSourceLang,
+  type ChromeTranslatorAvailabilityResult,
+  checkChromeTranslatorAvailability,
+  runChromeTranslatorSample,
+} from "../../src/translator.js";
 
 function inferRouteFromUrl(rawUrl: string): ProviderRoute {
   try {
@@ -75,6 +82,14 @@ export const OptionsApp: React.FC = () => {
   const [rememberRiskAck, setRememberRiskAck] = useState(false);
   const [discoveredModels, setDiscoveredModels] = useState<string[]>([]);
   const [testResult, setTestResult] = useState<TestConnectionResult | null>(null);
+
+  // Chrome Built-in Translator state (free, on-device, no API key)
+  const [chromeLang, setChromeLang] = useState<ChromeSupportedSourceLang>("ja");
+  const [chromeAvailability, setChromeAvailability] =
+    useState<ChromeTranslatorAvailabilityResult | null>(null);
+  const [chromeDownloadPct, setChromeDownloadPct] = useState<number | null>(null);
+  const [chromeSampleBusy, setChromeSampleBusy] = useState(false);
+  const [chromeSampleResult, setChromeSampleResult] = useState<ChromeSampleResult | null>(null);
 
   // Fallback draft state
   const [fallbackProviderId, setFallbackProviderId] = useState<string>("");
@@ -165,6 +180,56 @@ export const OptionsApp: React.FC = () => {
   useEffect(() => {
     void refreshSnapshot(true);
   }, [refreshSnapshot]);
+
+  const refreshChromeAvailability = useCallback(async (lang: ChromeSupportedSourceLang) => {
+    const avail = await checkChromeTranslatorAvailability(lang, "en");
+    setChromeAvailability(avail);
+  }, []);
+
+  useEffect(() => {
+    void refreshChromeAvailability(chromeLang);
+  }, [chromeLang, refreshChromeAvailability]);
+
+  async function selectTranslationEngine(nextEngine: TranslationEngine): Promise<void> {
+    const res = await sendExtensionMessage({
+      type: "ui:updateSettings",
+      translationEngine: nextEngine,
+    });
+    if (!res.ok) {
+      showNotice(res.message, "error");
+      return;
+    }
+    showNotice(
+      nextEngine === "chrome-builtin"
+        ? "Switched to Chrome Built-in Translator (free, on-device, no API key needed)."
+        : "Switched to AI Provider.",
+      "ok",
+    );
+    await loadState();
+  }
+
+  async function handleRunChromeSample(): Promise<void> {
+    setChromeSampleBusy(true);
+    setChromeDownloadPct(null);
+    setChromeSampleResult(null);
+    showNotice("Testing Chrome's built-in translator…", "info");
+    try {
+      const res = await runChromeTranslatorSample(chromeLang, {
+        onDownloadProgress: (pct) => {
+          setChromeDownloadPct(pct);
+        },
+      });
+      setChromeSampleResult(res);
+      if (res.ok) {
+        showNotice("Chrome Built-in Translator is ready on this device!", "ok");
+      } else {
+        showNotice(res.message, "error");
+      }
+      await refreshChromeAvailability(chromeLang);
+    } finally {
+      setChromeSampleBusy(false);
+    }
+  }
 
   const normalizedUrlPreview = useMemo(() => {
     try {
@@ -616,24 +681,174 @@ export const OptionsApp: React.FC = () => {
         </div>
       )}
 
-      {/* 1. AI Translator (Quick Setup) */}
+      {/* 1. Translation Engine (Chrome Built-in or AI Provider) */}
       <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5 flex flex-col gap-4 text-xs">
         <div className="flex items-center justify-between gap-2">
           <div>
-            <h2 className="text-sm font-bold text-white">1. AI Translator</h2>
+            <h2 className="text-sm font-bold text-white">1. Translator</h2>
             <p className="mt-0.5 text-slate-400">
-              Translates detected speech bubbles into natural English.
+              Choose Chrome&apos;s free on-device translator (no API key) or an AI provider for
+              richer dialogue context.
             </p>
           </div>
-          <span
-            className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-              activeProviderCfg?.hasCredential
-                ? "bg-emerald-950 text-emerald-300"
-                : "bg-slate-800 text-slate-400"
+          {snapshot.translationEngine === "chrome-builtin" ? (
+            <span className="rounded-full bg-emerald-950 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-300">
+              Chrome On-Device (No Key)
+            </span>
+          ) : (
+            <span
+              className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                activeProviderCfg?.hasCredential
+                  ? "bg-emerald-950 text-emerald-300"
+                  : "bg-slate-800 text-slate-400"
+              }`}
+            >
+              API Key: {activeProviderCfg?.hasCredential ? "Saved" : "Not set"}
+            </span>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+          <button
+            type="button"
+            data-testid="options-engine-chrome"
+            aria-pressed={snapshot.translationEngine === "chrome-builtin"}
+            onClick={() => {
+              void selectTranslationEngine("chrome-builtin");
+            }}
+            className={`rounded-xl border p-3 text-left transition ${
+              snapshot.translationEngine === "chrome-builtin"
+                ? "border-emerald-500 bg-emerald-950/40"
+                : "border-slate-700 bg-slate-950/60 hover:border-slate-500"
             }`}
           >
-            API Key: {activeProviderCfg?.hasCredential ? "Saved" : "Not set"}
-          </span>
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-bold text-white">Chrome Built-in Translator</span>
+              <span className="rounded bg-emerald-900/70 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-200">
+                Free · No API Key
+              </span>
+            </div>
+            <p className="mt-1 text-[11px] text-slate-400">
+              Runs locally on Chrome 138+ desktop after a one-time language download. Never sends
+              dialogue to remote AI servers.
+            </p>
+          </button>
+
+          <button
+            type="button"
+            data-testid="options-engine-ai"
+            aria-pressed={snapshot.translationEngine !== "chrome-builtin"}
+            onClick={() => {
+              void selectTranslationEngine("ai-provider");
+            }}
+            className={`rounded-xl border p-3 text-left transition ${
+              snapshot.translationEngine !== "chrome-builtin"
+                ? "border-sky-500 bg-sky-950/40"
+                : "border-slate-700 bg-slate-950/60 hover:border-slate-500"
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-bold text-white">AI Provider (LLM)</span>
+              <span className="rounded bg-sky-900/70 px-1.5 py-0.5 text-[10px] font-semibold text-sky-200">
+                Best Dialogue Quality
+              </span>
+            </div>
+            <p className="mt-1 text-[11px] text-slate-400">
+              Uses OpenAI, DeepSeek, Gemini, OpenRouter, Ollama, or any OpenAI-compatible API with
+              batched chapter requests.
+            </p>
+          </button>
+        </div>
+
+        {/* Chrome On-Device Translator Test & Download Panel */}
+        <div
+          data-testid="options-chrome-panel"
+          className="rounded-xl border border-slate-800 bg-slate-950/70 p-3.5 flex flex-col gap-2.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="font-semibold text-slate-200">
+              Chrome On-Device Language Pack &amp; Sample Test
+            </div>
+            {chromeAvailability && (
+              <span
+                data-testid="options-chrome-availability"
+                className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                  chromeAvailability.status === "available"
+                    ? "bg-emerald-950 text-emerald-300"
+                    : chromeAvailability.status === "downloadable" ||
+                        chromeAvailability.status === "downloading"
+                      ? "bg-sky-950 text-sky-300"
+                      : "bg-amber-950 text-amber-300"
+                }`}
+              >
+                {chromeAvailability.status === "available"
+                  ? "Installed & Ready"
+                  : chromeAvailability.status === "downloadable"
+                    ? "Ready to Download"
+                    : chromeAvailability.status === "downloading"
+                      ? "Downloading…"
+                      : "Unsupported in this browser"}
+              </span>
+            )}
+          </div>
+          {chromeAvailability && (
+            <p className="text-[11px] text-slate-400">{chromeAvailability.message}</p>
+          )}
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              data-testid="options-chrome-lang"
+              aria-label="Chrome Translator test language"
+              value={chromeLang}
+              onChange={(e) => setChromeLang(e.target.value as ChromeSupportedSourceLang)}
+              className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-slate-100"
+            >
+              <option value="ja">Japanese → English</option>
+              <option value="ko">Korean → English</option>
+              <option value="zh">Chinese → English</option>
+            </select>
+            <button
+              type="button"
+              data-testid="options-chrome-sample-btn"
+              disabled={chromeSampleBusy}
+              onClick={() => {
+                void handleRunChromeSample();
+              }}
+              className="rounded-lg bg-emerald-600 px-3.5 py-1.5 font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+            >
+              {chromeSampleBusy
+                ? chromeDownloadPct !== null
+                  ? `Downloading (${chromeDownloadPct}%)…`
+                  : "Testing…"
+                : chromeAvailability?.status === "downloadable"
+                  ? "Download Pack & Test Sample"
+                  : "Test Sample Translation"}
+            </button>
+          </div>
+          {chromeSampleResult && (
+            <div
+              data-testid="options-chrome-sample-result"
+              className={`rounded-lg border p-2.5 text-[11px] ${
+                chromeSampleResult.ok
+                  ? "border-emerald-800 bg-emerald-950/40 text-emerald-200"
+                  : "border-rose-800 bg-rose-950/40 text-rose-200"
+              }`}
+            >
+              {chromeSampleResult.ok ? (
+                <div className="flex flex-col gap-1">
+                  <div>
+                    <span className="text-slate-400">Source:</span>{" "}
+                    {chromeSampleResult.sampleSource}
+                  </div>
+                  <div>
+                    <span className="text-slate-400">English:</span>{" "}
+                    <strong>{chromeSampleResult.sampleTranslated}</strong>
+                  </div>
+                </div>
+              ) : (
+                chromeSampleResult.message
+              )}
+            </div>
+          )}
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">

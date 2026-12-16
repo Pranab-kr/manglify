@@ -52,6 +52,7 @@ export const PopupApp: React.FC = () => {
     void refreshState();
   }, [refreshState]);
 
+  const isChromeBuiltin = snapshot?.translationEngine === "chrome-builtin";
   const primaryProvider = snapshot ? snapshot.providers[snapshot.primaryProviderId] : undefined;
   const providerConsent = snapshot
     ? snapshot.consents.providers[snapshot.primaryProviderId]
@@ -64,7 +65,7 @@ export const PopupApp: React.FC = () => {
   );
   const sitePref = activeTab && snapshot ? snapshot.sitePreferences[activeTab.origin] : undefined;
   const blockedCdnOrigin = activeTab?.session?.blockedCdnOrigin;
-  const setupNeeded = !workerAllowed || !providerAllowed;
+  const setupNeeded = !workerAllowed || (!isChromeBuiltin && !providerAllowed);
 
   async function handleActivate(
     scope: "page" | "region" | "chapter",
@@ -352,40 +353,46 @@ export const PopupApp: React.FC = () => {
             OCR: <code className="text-sky-300">{snapshot?.worker.origin || "not set"}</code>
           </span>
         </label>
-        <label className="flex items-center gap-2 cursor-pointer text-[11px]">
-          <input
-            type="checkbox"
-            data-testid="popup-consent-provider"
-            checked={providerAllowed}
-            onChange={(e) => {
-              const checked = e.target.checked;
-              setSnapshot((prev) => {
-                if (!prev || !primaryProvider) return prev;
-                return {
-                  ...prev,
-                  consents: {
-                    ...prev.consents,
-                    providers: {
-                      ...prev.consents.providers,
-                      [primaryProvider.id]: {
-                        providerId: primaryProvider.id,
-                        origin: primaryProvider.origin,
-                        route: primaryProvider.route,
-                        allowVision: false,
-                        revoked: !checked,
-                        grantedAt: Date.now(),
+        {isChromeBuiltin ? (
+          <div className="flex items-center justify-between text-[11px] text-emerald-300">
+            <span>Translator: Chrome Built-in (Free · On-device)</span>
+          </div>
+        ) : (
+          <label className="flex items-center gap-2 cursor-pointer text-[11px]">
+            <input
+              type="checkbox"
+              data-testid="popup-consent-provider"
+              checked={providerAllowed}
+              onChange={(e) => {
+                const checked = e.target.checked;
+                setSnapshot((prev) => {
+                  if (!prev || !primaryProvider) return prev;
+                  return {
+                    ...prev,
+                    consents: {
+                      ...prev.consents,
+                      providers: {
+                        ...prev.consents.providers,
+                        [primaryProvider.id]: {
+                          providerId: primaryProvider.id,
+                          origin: primaryProvider.origin,
+                          route: primaryProvider.route,
+                          allowVision: false,
+                          revoked: !checked,
+                          grantedAt: Date.now(),
+                        },
                       },
                     },
-                  },
-                };
-              });
-              void handleToggleProviderConsent(checked);
-            }}
-          />
-          <span className="truncate">
-            AI: <code className="text-sky-300">{primaryProvider?.origin || "not set"}</code>
-          </span>
-        </label>
+                  };
+                });
+                void handleToggleProviderConsent(checked);
+              }}
+            />
+            <span className="truncate">
+              AI: <code className="text-sky-300">{primaryProvider?.origin || "not set"}</code>
+            </span>
+          </label>
+        )}
       </section>
 
       {/* Site Auto-Translate & Revoke */}

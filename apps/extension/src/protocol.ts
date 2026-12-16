@@ -31,6 +31,27 @@ import type {
 export type ActivationMethod = "action" | "context_menu" | "persistent_opt_in";
 export type TranslationScope = "page" | "region" | "chapter";
 export type PermissionRole = "site" | "cdn" | "worker" | "provider";
+export type TranslationEngine = "ai-provider" | "chrome-builtin";
+
+export interface ChromeTranslateDocumentRequest {
+  type: "bg:chromeTranslateLines";
+  generation: number;
+  sourceLang: SourceLanguage | "unknown";
+  lines: Array<{ id: string; text: string }>;
+}
+
+export type ChromeTranslateDocumentResponse =
+  | {
+      ok: true;
+      sourceLanguage: string;
+      lines: Array<{ id: string; text: string }>;
+    }
+  | {
+      ok: false;
+      code: string;
+      sourceLanguage?: string | undefined;
+      message: string;
+    };
 
 export interface ActiveTabSession {
   tabId: number;
@@ -135,6 +156,7 @@ export interface SanitizedExtensionSettingsSnapshot {
   network: NetworkMode;
   quality: QualityPresetName;
   prompt: string;
+  translationEngine: TranslationEngine;
   primaryProviderId: string;
   fallbackProviderId?: string | undefined;
   rememberCredentials: boolean;
@@ -359,6 +381,7 @@ export type UiToBackgroundMessage =
   | {
       type: "ui:updateSettings";
       translation?: Partial<TranslationSettings> | undefined;
+      translationEngine?: TranslationEngine | undefined;
       worker?: WorkerConfig | undefined;
       provider?: ProviderConfig | undefined;
       cacheEnabled?: boolean | undefined;
@@ -427,6 +450,7 @@ export type ExtensionResponse =
       sitePreference: SitePreference;
       settingsSummary: {
         network: NetworkMode;
+        translationEngine?: TranslationEngine | undefined;
         workerOrigin: string;
         workerConsent: boolean;
         providerOrigin: string;

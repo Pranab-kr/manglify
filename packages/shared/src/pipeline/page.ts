@@ -1224,7 +1224,13 @@ export async function translateSource(
       if (isSourceStale(source, snapSourceId, snapGeneration)) {
         return makeStaleResult(ocrKey, ocrRecord.detectedLanguage, ocrFromCache);
       }
-      const code = err instanceof ProviderPolicyError ? err.code : "translation_failed";
+      const rawErrorCode =
+        err instanceof ProviderPolicyError
+          ? err.code
+          : err && typeof err === "object" && typeof (err as { code?: unknown }).code === "string"
+            ? (err as { code: string }).code
+            : "translation_failed";
+      const code = rawErrorCode;
       const message = err instanceof Error ? err.message : "Translation request failed.";
       const regions = baseRegions.map((r) => finalRegionById.get(r.id) ?? r);
       const prog = emitProgress({ stage: "failed", totalRegions: regions.length, message });

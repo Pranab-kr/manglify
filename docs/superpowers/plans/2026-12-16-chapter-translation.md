@@ -36,6 +36,6 @@ Keep credentials in the trusted background, enforce existing permissions, and te
 
 ### 3. Chrome on-device translation
 
-- [ ] Add tests in `apps/extension/tests/translator.test.ts` for absent API, downloadable packs, successful sample, failed download and no remote calls. Run the extension tests before implementation.
-- [ ] Implement `apps/extension/src/translator.ts`, expose a user-activated sample in `apps/extension/entrypoints/options/App.tsx` and handle local text in the active document through `apps/extension/src/protocol.ts` and `jobs.ts`. Separate translation caches. Keep existing provider selections.
-- [ ] Run `pnpm typecheck`, `pnpm lint`, `pnpm test`, `pnpm build` and extension E2E. Verify real Chrome when available, record skipped checks and commit.
+- [x] Add tests in `apps/extension/tests/translator.test.ts` for absent API, downloadable packs, successful sample, failed download and no remote calls. Run the extension tests before implementation.
+- [x] Implement `apps/extension/src/translator.ts`, expose a user-activated sample in `apps/extension/entrypoints/options/App.tsx` and handle local text in the active document through `apps/extension/src/protocol.ts` and `jobs.ts`. Separate translation caches. Keep existing provider selections.
+- [x] Run `pnpm typecheck`, `pnpm lint`, `pnpm test`, `pnpm build` and extension E2E. Verify real Chrome when available, record skipped checks and commit.
