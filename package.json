@@ -12,7 +12,8 @@
     "lint": "biome check .",
     "test": "turbo run test",
     "build": "turbo run build",
-    "benchmark": "pnpm --filter @manglify/shared exec tsx ../../scripts/benchmark/run.ts"
+    "benchmark": "pnpm --filter @manglify/shared exec tsx ../../scripts/benchmark/run.ts",
+    "release:verify": "pnpm --filter @manglify/shared exec tsx ../../scripts/release/verify-release.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.11",

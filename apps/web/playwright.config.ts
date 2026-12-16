@@ -17,8 +17,13 @@ export default defineConfig({
   },
   projects: [
     {
-      name: "chromium",
-      use: { ...devices["Desktop Chrome"] },
+      name: process.env.MANGLIFY_PLAYWRIGHT_CHANNEL || "chromium",
+      use: {
+        ...devices["Desktop Chrome"],
+        ...(process.env.MANGLIFY_PLAYWRIGHT_CHANNEL
+          ? { channel: process.env.MANGLIFY_PLAYWRIGHT_CHANNEL }
+          : {}),
+      },
     },
   ],
   webServer: {

@@ -3,7 +3,10 @@ import path from "node:path";
 import { deflateSync } from "node:zlib";
 import { chromium, expect, test } from "@playwright/test";
 
-const EXTENSION_PATH = path.resolve(import.meta.dirname, "../.output/chrome-mv3");
+const EXTENSION_PATH = process.env.MANGLIFY_EXTENSION_PATH
+  ? path.resolve(process.env.MANGLIFY_EXTENSION_PATH)
+  : path.resolve(import.meta.dirname, "../.output/chrome-mv3");
+const PLAYWRIGHT_CHANNEL = process.env.MANGLIFY_PLAYWRIGHT_CHANNEL || "chromium";
 
 function crc32(buf: Uint8Array): number {
   let c = 0xffffffff;
@@ -259,7 +262,7 @@ test.describe("Manglify built Chrome MV3 extension E2E", () => {
     const sitePort = (siteServer.address() as { port: number }).port;
 
     const context = await chromium.launchPersistentContext("", {
-      channel: "chromium",
+      channel: PLAYWRIGHT_CHANNEL,
       headless: true,
       args: [
         "--enable-unsafe-extension-debugging",

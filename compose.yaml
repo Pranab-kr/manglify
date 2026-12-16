@@ -1,0 +1,109 @@
+services:
+  ai-worker:
+    build:
+      context: ./services/ai-worker
+      dockerfile: Dockerfile
+      args:
+        DEVICE_PROFILE: cpu
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      MANGLIFY_WORKER_HOST: "0.0.0.0"
+      MANGLIFY_WORKER_PORT: "8000"
+      MANGLIFY_WORKER_DEVICE: "cpu"
+      MANGLIFY_WORKER_OFFLINE: "true"
+      MANGLIFY_WORKER_ALLOW_RUNTIME_DOWNLOADS: "false"
+      MANGLIFY_WORKER_WEIGHTS_DIR: "/app/weights"
+      MANGLIFY_WORKER_MAX_BYTES: "16777216"
+      MANGLIFY_WORKER_MAX_PIXELS: "32000000"
+      MANGLIFY_WORKER_MAX_CONCURRENT: "1"
+      MANGLIFY_WORKER_MAX_QUEUE: "2"
+      MANGLIFY_WORKER_ENABLE_INPAINTING: "${MANGLIFY_WORKER_ENABLE_INPAINTING:-false}"
+      MANGLIFY_WORKER_ALLOWED_ORIGINS: '${MANGLIFY_WORKER_ALLOWED_ORIGINS:-["http://127.0.0.1:3000","http://localhost:3000","http://127.0.0.1:8000","http://localhost:8000"]}'
+      # Required whenever binding container 0.0.0.0 across Docker bridge port-forwarding
+      MANGLIFY_WORKER_AUTH_TOKEN: "${MANGLIFY_WORKER_AUTH_TOKEN}"
+    volumes:
+      - ./services/ai-worker/weights:/app/weights:ro
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import os, sys, urllib.request; tok = os.environ.get('MANGLIFY_WORKER_AUTH_TOKEN', '').strip(); req = urllib.request.Request('http://127.0.0.1:8000/health', headers={'Authorization': f'Bearer {tok}'} if tok else {}); resp = urllib.request.urlopen(req, timeout=4); sys.exit(0 if resp.status == 200 else 1)",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    restart: unless-stopped
+
+  # Optional Linux NVIDIA GPU worker profile (requires NVIDIA Container Toolkit + RTX 2050 4GB+ VRAM profile).
+  # Keep concurrency=1, queue=2, and enable_inpainting=false by default to preserve 4 GB VRAM headroom.
+  ai-worker-gpu:
+    profiles: ["gpu"]
+    build:
+      context: ./services/ai-worker
+      dockerfile: Dockerfile
+      args:
+        DEVICE_PROFILE: gpu
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      MANGLIFY_WORKER_HOST: "0.0.0.0"
+      MANGLIFY_WORKER_PORT: "8000"
+      MANGLIFY_WORKER_DEVICE: "cuda"
+      MANGLIFY_WORKER_OFFLINE: "true"
+      MANGLIFY_WORKER_ALLOW_RUNTIME_DOWNLOADS: "false"
+      MANGLIFY_WORKER_WEIGHTS_DIR: "/app/weights"
+      MANGLIFY_WORKER_MAX_BYTES: "16777216"
+      MANGLIFY_WORKER_MAX_PIXELS: "32000000"
+      MANGLIFY_WORKER_MAX_CONCURRENT: "1"
+      MANGLIFY_WORKER_MAX_QUEUE: "2"
+      MANGLIFY_WORKER_ENABLE_INPAINTING: "${MANGLIFY_WORKER_ENABLE_INPAINTING:-false}"
+      MANGLIFY_WORKER_ALLOWED_ORIGINS: '${MANGLIFY_WORKER_ALLOWED_ORIGINS:-["http://127.0.0.1:3000","http://localhost:3000","http://127.0.0.1:8000","http://localhost:8000"]}'
+      MANGLIFY_WORKER_AUTH_TOKEN: "${MANGLIFY_WORKER_AUTH_TOKEN}"
+    volumes:
+      - ./services/ai-worker/weights:/app/weights:ro
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import os, sys, urllib.request; tok = os.environ.get('MANGLIFY_WORKER_AUTH_TOKEN', '').strip(); req = urllib.request.Request('http://127.0.0.1:8000/health', headers={'Authorization': f'Bearer {tok}'} if tok else {}); resp = urllib.request.urlopen(req, timeout=4); sys.exit(0 if resp.status == 200 else 1)",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped
+
+  # Optional static/client-only Next.js web reader UI (zero provider secrets in env or client bundles).
+  web:
+    profiles: ["web"]
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      NODE_ENV: "production"
+      NEXT_TELEMETRY_DISABLED: "1"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=32m
+    restart: unless-stopped

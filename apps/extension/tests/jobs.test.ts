@@ -608,4 +608,185 @@ describe("Extension job lifecycle, restart recovery, and paired PC routing", () 
       expect(result.regions[0]?.translatedText).toBe("Resolved active provider");
     }
   });
+
+  it("handles paired PC connectivity loss cleanly, recovers on retry, and clears tokens + blocks fetches after pairing revocation", async () => {
+    browserApi.grantedOrigins.add("https://pc-pair.tail.ts.net/*");
+    let dropConnection = true;
+    const pairedFetch = vi.fn<typeof fetch>(async (url, init) => {
+      if (dropConnection) {
+        throw new TypeError("Failed to fetch: tailnet peer unreachable");
+      }
+      const headers = new Headers(init?.headers);
+      if (headers.get("authorization") !== "Bearer pair-secret-token-42") {
+        return new Response(
+          JSON.stringify({ version: 1, code: "unauthorized", retryable: false }),
+          { status: 401, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (String(url).includes("/api/v1/ocr")) {
+        return new Response(
+          JSON.stringify({
+            version: 1,
+            width: 800,
+            height: 1200,
+            pipelineVersion: "2.0.0",
+            detectedLanguage: "ja",
+            bubbles: [
+              {
+                id: "b1",
+                textBox: { x: 0.2, y: 0.2, width: 0.3, height: 0.2 },
+                innerBox: { x: 0.2, y: 0.2, width: 0.3, height: 0.2 },
+                kind: "speech",
+                vertical: true,
+                sourceText: "再接続テスト",
+                confidence: 0.96,
+                fillHex: "#FFFFFF",
+              },
+            ],
+            patches: [],
+            timingMs: 12,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          id: "chat-pair-rec",
+          model: "qwen2.5:14b",
+          choices: [
+            {
+              index: 0,
+              message: {
+                role: "assistant",
+                content: JSON.stringify({
+                  lines: [{ id: "img-pair-rec::b1", text: "Reconnected paired reply" }],
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+
+    await registry.setNetworkMode("paired");
+    await registry.setWorkerConfig({
+      baseUrl: "https://pc-pair.tail.ts.net:8443",
+      route: "paired",
+      pipelineVersion: "2.0.0",
+      options: { sourceLang: "ja", readingDirection: "rtl", cleaning: "solid" },
+      consentGranted: true,
+    });
+    await registry.setProviderConfig({
+      id: "paired-pc",
+      revision: 1,
+      baseUrl: "https://pc-pair.tail.ts.net:8443/llm/v1",
+      model: "qwen2.5:14b",
+      route: "paired",
+      mode: "text",
+      jsonMode: "auto",
+      timeoutMs: 10_000,
+      maxConcurrency: 1,
+    });
+    await registry.setProviderConsent("paired-pc", { allowVision: false, revoked: false });
+    await registry.updateTranslationSettings({ primaryProviderId: "paired-pc" });
+
+    const orchestrator = new BackgroundOrchestrator({
+      browserApi,
+      registry,
+      cacheStore,
+      fetchImpl: pairedFetch,
+    });
+    await orchestrator.init();
+    await registry.approvePairingOrigin("https://pc-pair.tail.ts.net:8443", "Home PC");
+    await registry.setWorkerToken("https://pc-pair.tail.ts.net:8443", "pair-secret-token-42");
+    await registry.setProviderCredential(
+      "paired-pc",
+      "https://pc-pair.tail.ts.net:8443",
+      "pair-secret-token-42",
+    );
+    const session = await orchestrator.activateTab(1, {
+      origin: "https://manga.example",
+      activatedBy: "action",
+    });
+
+    // 1. Connectivity drops during paired OCR -> fails cleanly, zero cached entries, zero stuck jobs
+    const droppedRes = await orchestrator.startTranslationJob({
+      tabId: 1,
+      frameId: 0,
+      generation: session.generation,
+      scope: "page",
+      imageId: "img-pair-rec",
+      localPixels: {
+        bytes: new Uint8Array([1, 2, 3, 4]),
+        mimeType: "image/png",
+        width: 800,
+        height: 1200,
+      },
+    });
+    expect(droppedRes.status).toBe("failed");
+    expect((await cacheStore.stats()).ocrCount).toBe(0);
+    expect((await cacheStore.stats()).translationCount).toBe(0);
+    expect(await orchestrator.cancelTabJobs(1, 0)).toBe(0);
+
+    // 2. Connectivity restored -> retry succeeds cleanly
+    dropConnection = false;
+    const recoveredRes = await orchestrator.startTranslationJob({
+      tabId: 1,
+      frameId: 0,
+      generation: session.generation,
+      scope: "page",
+      imageId: "img-pair-rec",
+      localPixels: {
+        bytes: new Uint8Array([1, 2, 3, 4]),
+        mimeType: "image/png",
+        width: 800,
+        height: 1200,
+      },
+    });
+    expect(recoveredRes.status).toBe("completed");
+    if (recoveredRes.status === "completed") {
+      expect(recoveredRes.regions[0]?.translatedText).toBe("Reconnected paired reply");
+    }
+
+    // 3. Revoking pairing via ui:updateSettings clears paired origin + worker token + paired provider cred
+    const callsBeforeRevoke = pairedFetch.mock.calls.length;
+    const revokeResp = await orchestrator.handleRuntimeMessage(
+      {
+        type: "ui:updateSettings",
+        pairing: {
+          origin: "https://pc-pair.tail.ts.net:8443",
+          deviceLabel: "Home PC",
+          approve: false,
+        },
+      },
+      {
+        id: browserApi.runtimeId,
+        url: `${browserApi.extensionOrigin}/options.html`,
+      },
+    );
+    expect(revokeResp.ok).toBe(true);
+    expect(registry.isPairingApproved("https://pc-pair.tail.ts.net:8443")).toBe(false);
+    expect(registry.hasWorkerToken("https://pc-pair.tail.ts.net:8443")).toBe(false);
+    expect(registry.getSanitizedSnapshot().worker.consentGranted).toBe(false);
+    expect(
+      registry.resolveProviderCredential("paired-pc", "https://pc-pair.tail.ts.net:8443"),
+    ).toBeNull();
+
+    const postRevokeRes = await orchestrator.startTranslationJob({
+      tabId: 1,
+      frameId: 0,
+      generation: session.generation,
+      scope: "page",
+      imageId: "img-pair-rec-2",
+      localPixels: {
+        bytes: new Uint8Array([5, 6, 7, 8]),
+        mimeType: "image/png",
+        width: 800,
+        height: 1200,
+      },
+    });
+    expect(postRevokeRes.status).toBe("blocked");
+    expect(pairedFetch.mock.calls.length).toBe(callsBeforeRevoke);
+  });
 });

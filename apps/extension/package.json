@@ -9,10 +9,13 @@
     "build:chrome": "wxt build -b chrome",
     "build:firefox": "wxt build -b firefox --mv3",
     "build": "pnpm run build:chrome && pnpm run build:firefox",
+    "zip:chrome": "wxt zip -b chrome",
+    "zip:firefox": "wxt zip -b firefox --mv3",
     "lint:firefox": "web-ext lint --source-dir=.output/firefox-mv3",
     "typecheck": "wxt prepare && tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "test:e2e": "playwright test",
+    "test:e2e:release": "pnpm --filter @manglify/shared exec tsx ../../scripts/release/run-zip-e2e.ts",
     "test:android": "web-ext run --target=firefox-android --source-dir=.output/firefox-mv3"
   },
   "dependencies": {

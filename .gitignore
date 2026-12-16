@@ -48,6 +48,11 @@ test-results/
 playwright-report/
 .benchmark-output/
 
+# Release artifacts and checksums
+.release-output/
+*.zip
+*.tar.gz
+
 # OS / editor artifacts
 .DS_Store
 Thumbs.db

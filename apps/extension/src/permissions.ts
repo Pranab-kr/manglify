@@ -1043,8 +1043,49 @@ export class PermissionRegistry {
     const existing = this.consents.pairings[origin];
     if (existing) {
       this.consents.pairings[origin] = { ...existing, revoked: true };
-      await this.saveConsents();
     }
+    this.workerTokens.delete(origin);
+
+    let settingsChanged = false;
+    if (this.settings.worker.route === "paired") {
+      try {
+        if (normalizeOrigin(this.settings.worker.baseUrl) === origin) {
+          this.settings.worker = {
+            ...this.settings.worker,
+            consentGranted: false,
+          };
+          this.consents.workerGranted = false;
+          settingsChanged = true;
+        }
+      } catch {
+        // Ignore invalid worker URL during revocation cleanup
+      }
+    }
+
+    for (const [providerId, cfg] of Object.entries(this.settings.providers)) {
+      if (cfg.route !== "paired") {
+        continue;
+      }
+      try {
+        const providerOrigin = resolveProviderUrls(cfg.baseUrl, cfg.endpointOverrides).origin;
+        if (providerOrigin !== origin) {
+          continue;
+        }
+        this.providerCredentials.clear(providerId);
+        const existingConsent = this.consents.providers[providerId];
+        if (existingConsent) {
+          this.consents.providers[providerId] = { ...existingConsent, revoked: true };
+        }
+      } catch {
+        // Ignore invalid provider URL during revocation cleanup
+      }
+    }
+
+    if (settingsChanged) {
+      await this.saveSettings();
+    }
+    await this.saveConsents();
+    await this.syncRememberedCredentials();
   }
 
   isPairingApproved(rawOrigin: string): boolean {

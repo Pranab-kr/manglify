@@ -523,6 +523,7 @@ export const OptionsApp: React.FC = () => {
         <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
           <input
             type="url"
+            data-testid="options-pair-origin"
             placeholder="https://pc-pair.example:8443"
             value={pairOriginDraft}
             onChange={(e) => setPairOriginDraft(e.target.value)}
@@ -530,6 +531,7 @@ export const OptionsApp: React.FC = () => {
           />
           <input
             type="text"
+            data-testid="options-pair-label"
             placeholder="Device label"
             value={pairLabelDraft}
             onChange={(e) => setPairLabelDraft(e.target.value)}
@@ -537,6 +539,7 @@ export const OptionsApp: React.FC = () => {
           />
           <button
             type="button"
+            data-testid="options-approve-pairing"
             onClick={() => {
               if (!pairOriginDraft.trim()) return;
               void sendExtensionMessage({
@@ -546,7 +549,12 @@ export const OptionsApp: React.FC = () => {
                   deviceLabel: pairLabelDraft,
                   approve: true,
                 },
-              }).then(() => loadState());
+              }).then((res) => {
+                setStatusMsg(
+                  res.ok ? `Approved paired PC origin ${pairOriginDraft.trim()}.` : res.message,
+                );
+                void loadState();
+              });
             }}
             className="rounded border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-semibold hover:bg-slate-700"
           >
@@ -556,6 +564,7 @@ export const OptionsApp: React.FC = () => {
         <div className="flex gap-2">
           <input
             type="password"
+            data-testid="options-worker-token"
             placeholder="Paired worker Bearer token (not exported)"
             value={workerTokenDraft}
             onChange={(e) => setWorkerTokenDraft(e.target.value)}
@@ -563,6 +572,7 @@ export const OptionsApp: React.FC = () => {
           />
           <button
             type="button"
+            data-testid="options-save-worker-token"
             onClick={() => {
               void saveWorkerToken();
             }}
@@ -571,6 +581,47 @@ export const OptionsApp: React.FC = () => {
             Bind Token to Worker Origin
           </button>
         </div>
+        {Object.values(snapshot.consents.pairings).length > 0 && (
+          <div className="flex flex-col gap-1.5 pt-1">
+            {Object.values(snapshot.consents.pairings).map((pair) => (
+              <div
+                key={pair.origin}
+                className="flex items-center justify-between rounded border border-slate-800 bg-slate-950 px-3 py-2 text-xs"
+              >
+                <div>
+                  <strong>{pair.deviceLabel}</strong> · <code>{pair.origin}</code> ·{" "}
+                  {pair.revoked ? "Revoked" : "Approved"}
+                </div>
+                {!pair.revoked && (
+                  <button
+                    type="button"
+                    data-testid="options-revoke-pairing"
+                    onClick={() => {
+                      void sendExtensionMessage({
+                        type: "ui:updateSettings",
+                        pairing: {
+                          origin: pair.origin,
+                          deviceLabel: pair.deviceLabel,
+                          approve: false,
+                        },
+                      }).then((res) => {
+                        setStatusMsg(
+                          res.ok
+                            ? `Revoked pairing and cleared credentials for ${pair.origin}.`
+                            : res.message,
+                        );
+                        void loadState();
+                      });
+                    }}
+                    className="rounded border border-rose-800 bg-rose-950 px-2 py-1 text-[11px] text-rose-200 hover:bg-rose-900"
+                  >
+                    Revoke Pairing
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
       </section>
 
       {/* AI Provider Setup */}

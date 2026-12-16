@@ -404,6 +404,7 @@ test.describe("Manglify Phase 5 Web Reader and Studio E2E", () => {
         mimeType: "application/zip",
         buffer: cbzBuffer,
       });
+      await expect(page.getByTestId("header-chapter-badge")).toContainText("offline-chapter.cbz");
       await expect(page.getByTestId("reader-page-indicator")).toContainText("Page 1 / 2");
       await page.getByTestId("reader-next-page").click();
       await expect(page.getByTestId("reader-page-indicator")).toContainText("Page 2 / 2");

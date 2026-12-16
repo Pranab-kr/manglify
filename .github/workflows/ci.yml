@@ -8,7 +8,7 @@ on:
 
 jobs:
   shared-core:
-    name: Shared core checks
+    name: Workspace checks, release builds, and Playwright E2E
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -39,16 +39,26 @@ jobs:
         run: pnpm test
 
       - name: Build packages
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
         run: pnpm build
 
       - name: Verify ESM package exports
-        run: node --input-type=module -e "import * as root from './packages/shared/dist/index.js'; import * as contracts from './packages/shared/dist/contracts/index.js'; import * as ai from './packages/shared/dist/ai/index.js'; import * as cache from './packages/shared/dist/cache/index.js'; import * as pipeline from './packages/shared/dist/pipeline/index.js'; import * as layout from './packages/shared/dist/layout/index.js'; if (!root.parseOcrPage || !root.translateSource || !contracts.normalizeBox || !ai.translatePage || !ai.translateWithDirectVision || !ai.exportRedactedTransferPayload || !ai.parseAndReviewTransferPayload || !cache.IndexedDbCacheStore || !pipeline.resolveSeamPair || !layout.buildPageRenderPlan) throw new Error('Missing expected exports');"
+        run: node --input-type=module -e "import * as root from './packages/shared/dist/index.js'; import * as contracts from './packages/shared/dist/contracts/index.js'; import * as ai from './packages/shared/dist/ai/index.js'; import * as cache from './packages/shared/dist/cache/index.js'; import * as pipeline from './packages/shared/dist/pipeline/index.js'; import * as layout from './packages/shared/dist/layout/index.js'; if (!root.parseOcrPage || !root.translateSource || !contracts.normalizeBox || !ai.translatePage || !ai.translateWithDirectVision || !ai.exportRedactedTransferPayload || !ai.parseAndReviewTransferPayload || !cache.IndexedDbCacheStore || !pipeline.resolveSeamPair || !pipeline.ChapterContextManager || !pipeline.BoundedPageQueue || !layout.buildPageRenderPlan || !layout.DEFAULT_SFX_PREFERENCE) throw new Error('Missing expected exports');"
 
-      - name: Install Playwright Chromium for demo E2E
+      - name: Run synthetic cross-client benchmark
+        run: pnpm benchmark
+
+      - name: Install Playwright Chromium for E2E suites
         run: pnpm --filter @manglify/demo exec playwright install --with-deps chromium
 
       - name: Run demo browser E2E tests
         run: pnpm --filter @manglify/demo test:e2e
+
+      - name: Package Chrome and Firefox MV3 release archives
+        run: |
+          pnpm --filter @manglify/extension zip:chrome
+          pnpm --filter @manglify/extension zip:firefox
 
       - name: Lint Firefox extension manifest and bundle
         run: pnpm --filter @manglify/extension lint:firefox
@@ -56,8 +66,14 @@ jobs:
       - name: Run extension unpacked Chrome MV3 E2E tests
         run: pnpm --filter @manglify/extension test:e2e
 
+      - name: Run extension extracted release zip MV3 E2E tests
+        run: pnpm --filter @manglify/extension test:e2e:release
+
       - name: Run web reader and studio E2E tests
         run: pnpm --filter @manglify/web test:e2e
+
+      - name: Verify release artifacts, checksums, notices, and secret-free bundles
+        run: pnpm release:verify
 
   ai-worker:
     name: AI worker checks
@@ -81,3 +97,44 @@ jobs:
 
       - name: Run ai-worker unit and contract tests
         run: uv run --project services/ai-worker pytest services/ai-worker/tests -v
+
+  ai-worker-docker:
+    name: AI worker Docker build and /health smoke
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate compose.yaml configuration
+        env:
+          MANGLIFY_WORKER_AUTH_TOKEN: ci-config-validation-only
+        run: docker compose config -q
+
+      - name: Build and start ai-worker CPU container bound to loopback
+        env:
+          MANGLIFY_WORKER_AUTH_TOKEN: ci-smoke-ephemeral-token
+        run: |
+          mkdir -p services/ai-worker/weights
+          export MANGLIFY_WORKER_AUTH_TOKEN="$(openssl rand -hex 24)"
+          echo "MANGLIFY_WORKER_AUTH_TOKEN=$MANGLIFY_WORKER_AUTH_TOKEN" >> "$GITHUB_ENV"
+          docker compose up --build -d ai-worker
+
+      - name: Verify /health enforces auth (401) and returns valid v1 schema (200)
+        run: |
+          for i in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/health || true)
+            if [ "$code" = "401" ]; then
+              break
+            fi
+            sleep 1
+          done
+          unauth_code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/health)
+          test "$unauth_code" = "401"
+          health_json=$(curl -fsS -H "Authorization: Bearer ${MANGLIFY_WORKER_AUTH_TOKEN}" http://127.0.0.1:8000/health)
+          python3 -c "import json, sys; d = json.loads(sys.argv[1]); assert d['version'] == 1; assert d['device'] == 'cpu'; assert d['inpainting'] is False; assert d['limits'] == {'maxBytes': 16777216, 'maxPixels': 32000000, 'maxConcurrent': 1, 'maxQueue': 2}; assert d['languages'] == ['ja', 'ko', 'zh']" "$health_json"
+
+      - name: Tear down ai-worker container
+        if: always()
+        env:
+          MANGLIFY_WORKER_AUTH_TOKEN: ci-cleanup
+        run: docker compose down --remove-orphans
