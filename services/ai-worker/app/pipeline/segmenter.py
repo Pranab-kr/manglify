@@ -135,6 +135,113 @@ def _max_inscribed_rect(mask: np.ndarray) -> tuple[int, int, int, int] | None:
     return (x1, y1, x2, y2)
 
 
+def _split_joined_bubble_lobe(
+    comp_mask: np.ndarray,
+    local_text_box: tuple[int, int, int, int],
+) -> tuple[np.ndarray, np.ndarray | None]:
+    """Split figure-8 / overlapping double bubbles at a pinched neck via watershed."""
+    mh, mw = comp_mask.shape[:2]
+    if mh < 32 or mw < 32:
+        return comp_mask, None
+
+    dist = cv2.distanceTransform(comp_mask.astype(np.uint8), cv2.DIST_L2, 5)
+    max_dist = float(np.max(dist))
+    if max_dist < 18.0:
+        return comp_mask, None
+
+    smooth = cv2.GaussianBlur(dist, (9, 9), 0)
+    # Non-maximum suppression to find candidate bubble lobe centers
+    nms_radius = max(11, int(max_dist * 0.45)) | 1
+    nms_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (nms_radius, nms_radius))
+    local_max = (smooth >= cv2.dilate(smooth, nms_kernel) - 1e-4) & (
+        dist >= max(16.0, 0.35 * max_dist)
+    )
+    ys, xs = np.where(local_max)
+    if len(xs) < 2:
+        return comp_mask, None
+
+    # Sort candidate peaks descending by distance value and filter overlapping peaks
+    order = np.argsort(-dist[ys, xs])
+    raw_peaks: list[tuple[int, int, float]] = []
+    for idx in order:
+        px = int(xs[idx])
+        py = int(ys[idx])
+        pr = float(dist[py, px])
+        too_close = False
+        for ox, oy, orad in raw_peaks:
+            sep = float(np.hypot(px - ox, py - oy))
+            if sep < 0.70 * (pr + orad):
+                too_close = True
+                break
+        if not too_close:
+            raw_peaks.append((px, py, pr))
+            if len(raw_peaks) >= 6:
+                break
+
+    if len(raw_peaks) < 2:
+        return comp_mask, None
+
+    # Confirm a pinched neck valley exists between distinct lobes (never split one oval/rect)
+    def _has_valley(p1: tuple[int, int, float], p2: tuple[int, int, float]) -> bool:
+        x1, y1, r1 = p1
+        x2, y2, r2 = p2
+        steps = 32
+        min_d = min(r1, r2)
+        for s in range(1, steps):
+            t = s / float(steps)
+            sx = int(round(x1 + (x2 - x1) * t))
+            sy = int(round(y1 + (y2 - y1) * t))
+            if sy < 0 or sy >= mh or sx < 0 or sx >= mw or comp_mask[sy, sx] == 0:
+                return True
+            d_val = float(dist[sy, sx])
+            if d_val < min_d:
+                min_d = d_val
+        return min_d <= 0.82 * min(r1, r2)
+
+    confirmed_peaks: list[tuple[int, int, float]] = [raw_peaks[0]]
+    for cand in raw_peaks[1:]:
+        if all(_has_valley(cand, kept) for kept in confirmed_peaks):
+            confirmed_peaks.append(cand)
+
+    if len(confirmed_peaks) < 2:
+        return comp_mask, None
+
+    # Partition foreground pixels cleanly across the exact pinch chord using the
+    # Laguerre / power diagram: argmin_i ((x - px_i)^2 + (y - py_i)^2 - r_i^2).
+    # Every pixel of comp_mask stays assigned to a lobe with zero outer-border shrinkage.
+    fg_ys, fg_xs = np.where(comp_mask > 0)
+    if len(fg_xs) < 64:
+        return comp_mask, None
+
+    fx = fg_xs.astype(np.float32)
+    fy = fg_ys.astype(np.float32)
+    best_dist = np.full(len(fg_xs), np.inf, dtype=np.float32)
+    best_idx = np.zeros(len(fg_xs), dtype=np.int32)
+    for lobe_idx, (px, py, pr) in enumerate(confirmed_peaks):
+        power_d = (fx - float(px)) ** 2 + (fy - float(py)) ** 2 - float(pr) ** 2
+        better = power_d < best_dist
+        best_dist[better] = power_d[better]
+        best_idx[better] = lobe_idx
+
+    lobe_map = np.full((mh, mw), -1, dtype=np.int32)
+    lobe_map[fg_ys, fg_xs] = best_idx
+
+    lx1, ly1, lx2, ly2 = local_text_box
+    tb_slice = lobe_map[ly1:ly2, lx1:lx2]
+    tb_lobes = tb_slice[tb_slice >= 0]
+    if len(tb_lobes) == 0:
+        return comp_mask, None
+
+    vals, counts = np.unique(tb_lobes, return_counts=True)
+    chosen_label = int(vals[int(np.argmax(counts))])
+    lobe_mask = (lobe_map == chosen_label).astype(np.uint8)
+    if np.sum(lobe_mask) < 64:
+        return comp_mask, None
+
+    sibling_mask = ((comp_mask > 0) & (lobe_mask == 0)).astype(np.uint8)
+    return lobe_mask, sibling_mask
+
+
 def estimate_bubble_interior(
     rgb: np.ndarray,
     text_box: tuple[int, int, int, int],
@@ -202,13 +309,35 @@ def estimate_bubble_interior(
 
     vals, counts = np.unique(nonzero, return_counts=True)
     comp_id = int(vals[int(np.argmax(counts))])
-    comp_area = int(stats[comp_id, cv2.CC_STAT_AREA])
-    cx = int(stats[comp_id, cv2.CC_STAT_LEFT])
-    cy = int(stats[comp_id, cv2.CC_STAT_TOP])
-    cw = int(stats[comp_id, cv2.CC_STAT_WIDTH])
-    ch = int(stats[comp_id, cv2.CC_STAT_HEIGHT])
-
+    raw_comp_area = int(stats[comp_id, cv2.CC_STAT_AREA])
     page_area = float(max(1, w * h))
+    # Reject blatantly huge page backgrounds before neck-splitting
+    if raw_comp_area > 0.45 * page_area:
+        return BubbleInterior(enclosed=False)
+
+    raw_comp_mask = (labels == comp_id).astype(np.uint8)
+    # Fill internal text-stroke holes so sibling lines inside the same speech bubble
+    # never create false distance-transform valleys or carve out inner_box.
+    ext_contours, _ = cv2.findContours(raw_comp_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    solid_comp_mask = np.zeros_like(raw_comp_mask)
+    if ext_contours:
+        cv2.drawContours(solid_comp_mask, ext_contours, -1, 1, thickness=-1)
+    else:
+        solid_comp_mask = raw_comp_mask
+
+    comp_mask, sibling_mask = _split_joined_bubble_lobe(
+        solid_comp_mask, (local_tx1, local_ty1, local_tx2, local_ty2)
+    )
+
+    comp_ys, comp_xs = np.where(comp_mask > 0)
+    if len(comp_xs) < 64:
+        return BubbleInterior(enclosed=False)
+    comp_area = int(len(comp_xs))
+    cx = int(np.min(comp_xs))
+    cy = int(np.min(comp_ys))
+    cw = int(np.max(comp_xs)) - cx + 1
+    ch = int(np.max(comp_ys)) - cy + 1
+
     text_area = float(max(1, (tx2 - tx1) * (ty2 - ty1)))
     rectangularity = float(comp_area) / float(max(1, cw * ch))
     contour_box = (rx1 + cx, ry1 + cy, rx1 + cx + cw, ry1 + cy + ch)
@@ -216,12 +345,20 @@ def estimate_bubble_interior(
     # Reject open page background and full-panel frames
     if comp_area > 0.25 * page_area:
         return BubbleInterior(enclosed=False)
-    if (
-        (cx == 0 and rx1 == 0)
-        or (cy == 0 and ry1 == 0)
-        or (cx + cw >= roi.shape[1] and rx2 == w)
-        or (cy + ch >= roi.shape[0] and ry2 == h)
-    ):
+
+    touches_left = cx == 0 and rx1 == 0
+    touches_top = cy == 0 and ry1 == 0
+    touches_right = cx + cw >= roi.shape[1] and rx2 == w
+    touches_bottom = cy + ch >= roi.shape[0] and ry2 == h
+    edges_touched = (
+        int(touches_left) + int(touches_top) + int(touches_right) + int(touches_bottom)
+    )
+    # Reject components touching 2+ image borders (page margins) or spanning most of an edge
+    if edges_touched >= 2:
+        return BubbleInterior(enclosed=False)
+    if (touches_top or touches_bottom) and cw >= int(w * 0.82):
+        return BubbleInterior(enclosed=False)
+    if (touches_left or touches_right) and ch >= int(h * 0.82):
         return BubbleInterior(enclosed=False)
     if (
         cx == 0 or cy == 0 or cx + cw >= roi.shape[1] or cy + ch >= roi.shape[0]
@@ -234,14 +371,19 @@ def estimate_bubble_interior(
     if panels and any(box_iou(contour_box, p.box) >= 0.72 for p in panels):
         return BubbleInterior(enclosed=False)
 
-    comp_mask = (labels == comp_id).astype(np.uint8)
     dilated = cv2.dilate(comp_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
     ring = (dilated - comp_mask) > 0
+    if sibling_mask is not None:
+        # Exclude the synthetic cut seam shared with a joined sibling bubble lobe
+        sibling_seam = cv2.dilate(
+            sibling_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
+        )
+        ring = ring & (sibling_seam == 0)
     if not np.any(ring):
         return BubbleInterior(enclosed=False)
     ring_gray = roi_gray[ring]
-    border_ratio = float(np.mean(ring_gray < 150)) if is_light_bubble else float(
-        np.mean(ring_gray > 140)
+    border_ratio = (
+        float(np.mean(ring_gray < 150)) if is_light_bubble else float(np.mean(ring_gray > 140))
     )
     if border_ratio < 0.60:
         return BubbleInterior(enclosed=False)

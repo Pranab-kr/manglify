@@ -6,6 +6,7 @@ import math
 from dataclasses import dataclass
 from typing import Any
 
+import cv2
 import numpy as np
 
 from app.pipeline.segmenter import (
@@ -141,7 +142,7 @@ def _is_same_bubble(
         return False
 
     if item_est.enclosed and item_est.contour_box is not None:
-        if _mask_iou(item_est, grp_est) >= 0.60:
+        if _mask_iou(item_est, grp_est) >= 0.55:
             return True
         if box_iou(item_est.contour_box, grp_est.contour_box) >= 0.72:
             return _box_in_mask_ratio(item_box, grp_est) >= 0.60
@@ -149,6 +150,73 @@ def _is_same_bubble(
 
     # Small sub-region (e.g. furigana fragment) whose local crop didn't resolve independently
     return _box_in_mask_ratio(item_box, grp_est) >= 0.75
+
+
+def _is_borderless_multiline_pair(
+    rgb: np.ndarray,
+    box_a: tuple[int, int, int, int],
+    box_b: tuple[int, int, int, int],
+    panels: list[PanelRegion] | None,
+) -> bool:
+    """Group stacked horizontal borderless lines on a uniform background with no divider."""
+    if assign_panel_id(box_a, panels) != assign_panel_id(box_b, panels):
+        return False
+
+    wa = max(1, box_a[2] - box_a[0])
+    ha = max(1, box_a[3] - box_a[1])
+    wb = max(1, box_b[2] - box_b[0])
+    hb = max(1, box_b[3] - box_b[1])
+
+    # Only horizontal line pairs
+    if ha > wa * 1.35 or hb > wb * 1.35:
+        return False
+
+    height_ratio = ha / float(hb)
+    if height_ratio < 0.55 or height_ratio > 1.85:
+        return False
+
+    upper, lower = (box_a, box_b) if box_a[1] <= box_b[1] else (box_b, box_a)
+    gap_y = lower[1] - upper[3]
+    min_h = min(ha, hb)
+    max_h = max(ha, hb)
+    if gap_y < -int(0.25 * min_h) or gap_y > int(0.70 * max_h):
+        return False
+
+    overlap_x = min(upper[2], lower[2]) - max(upper[0], lower[0])
+    cx_u = (upper[0] + upper[2]) / 2.0
+    cx_l = (lower[0] + lower[2]) / 2.0
+    if overlap_x < 0.35 * min(wa, wb) and abs(cx_u - cx_l) > 0.30 * max(wa, wb):
+        return False
+
+    img_h, img_w = rgb.shape[:2]
+    # Verify uniform matching background and absence of dark border/divider line in the gap
+    u_patch = rgb[max(0, upper[1]) : min(img_h, upper[3]), max(0, upper[0]) : min(img_w, upper[2])]
+    l_patch = rgb[max(0, lower[1]) : min(img_h, lower[3]), max(0, lower[0]) : min(img_w, lower[2])]
+    if u_patch.size == 0 or l_patch.size == 0:
+        return False
+    u_gray = cv2.cvtColor(u_patch, cv2.COLOR_RGB2GRAY)
+    l_gray = cv2.cvtColor(l_patch, cv2.COLOR_RGB2GRAY)
+    bg_u = float(np.percentile(u_gray, 80))
+    bg_l = float(np.percentile(l_gray, 80))
+    if abs(bg_u - bg_l) > 30.0:
+        return False
+
+    sx1 = max(0, min(upper[0], lower[0]))
+    sx2 = min(img_w, max(upper[2], lower[2]))
+    gy1 = max(0, min(upper[3], lower[1]))
+    gy2 = min(img_h, max(upper[3], lower[1]))
+    if gy2 > gy1 + 1 and sx2 > sx1 + 4:
+        gap_patch = rgb[gy1:gy2, sx1:sx2]
+        gap_gray = cv2.cvtColor(gap_patch, cv2.COLOR_RGB2GRAY)
+        # Reject if any row in the gap has a dark border/divider line across >= 45% of width
+        dark_per_row = np.mean(gap_gray < 110, axis=1)
+        if float(np.max(dark_per_row)) >= 0.45:
+            return False
+        # Require clean uniform gap background (rejects textured/gradient artwork)
+        if float(np.mean(np.std(gap_patch, axis=(0, 1)))) > 22.0:
+            return False
+
+    return True
 
 
 def _sort_groups(
@@ -229,6 +297,15 @@ def group_detections(
                 c_dets.append(det)
                 placed = True
                 break
+        if not placed and not est.enclosed:
+            for c_dets, c_est in clusters:
+                if not c_est.enclosed and any(
+                    _is_borderless_multiline_pair(rgb, det.box, prev.box, panels)
+                    for prev in c_dets
+                ):
+                    c_dets.append(det)
+                    placed = True
+                    break
         if not placed:
             clusters.append(([det], est))
 

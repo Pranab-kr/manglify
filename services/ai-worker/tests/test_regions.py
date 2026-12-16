@@ -225,6 +225,114 @@ def test_distinguishes_panels_from_bubbles_and_excludes_borders_and_tails() -> N
     assert iy2 <= bubble_box[3] - 6  # strictly excludes the tail protruding down to y=1110
 
 
+def test_edge_cropped_multiline_speech_bubble_detected_and_grouped() -> None:
+    """An outlined speech bubble clipped at the top edge still detects and groups its lines."""
+    from app.pipeline.association import group_detections
+    from app.pipeline.slicer import TileDetection
+
+    img = Image.new("RGB", (800, 1200), (255, 255, 255))
+    draw = ImageDraw.Draw(img)
+    # Dark panel art starting below the speech bubble area
+    draw.rectangle((0, 380, 800, 1200), fill=(195, 180, 210), outline=(15, 15, 15), width=4)
+    # Speech bubble clipped at y=0 (top edge of strip)
+    draw.ellipse((140, -45, 500, 220), fill=(255, 255, 255), outline=(18, 18, 18), width=4)
+    font = _load_cjk_or_default_font(30)
+    draw.text((220, 60), "TOP LINE", font=font, fill=(18, 18, 18))
+    draw.text((235, 115), "SECOND LINE", font=font, fill=(18, 18, 18))
+
+    rgb = np.asarray(img)
+    dets = [
+        TileDetection(box=(215, 55, 415, 102), poly=None, score=0.95, tile_idx=0),
+        TileDetection(box=(230, 110, 445, 158), poly=None, score=0.94, tile_idx=0),
+    ]
+    groups = group_detections(rgb, dets, "vertical-strip")
+    assert len(groups) == 1
+    grp = groups[0]
+    assert grp.enclosed is True
+    assert grp.inner_box is not None
+    assert grp.fill_hex == "#FFFFFF"
+    assert len(grp.detections) == 2
+
+
+def test_joined_double_speech_bubbles_split_into_two_distinct_grouped_bubbles() -> None:
+    """Two connected figure-8 speech bubbles (one edge-clipped) separate into 2 speech groups."""
+    from app.pipeline.association import group_detections
+    from app.pipeline.slicer import TileDetection
+
+    img = Image.new("RGB", (800, 1200), (255, 255, 255))
+    draw = ImageDraw.Draw(img)
+    # Lower illustrated panel
+    draw.rectangle((0, 460, 800, 1200), fill=(185, 170, 200), outline=(20, 20, 20), width=4)
+
+    # Draw figure-8 overlapping double bubble (top touches y=0, open neck to bottom bubble)
+    tail_pts = [(460, 460), (495, 600), (525, 460)]
+    draw.polygon(tail_pts, fill=(255, 255, 255), outline=(20, 20, 20), width=4)
+    draw.ellipse((110, -40, 450, 240), fill=(255, 255, 255), outline=(20, 20, 20), width=4)
+    draw.ellipse((265, 175, 655, 475), fill=(255, 255, 255), outline=(20, 20, 20), width=4)
+    # Erase interior outlines so both bubbles share an open white neck (double balloon)
+    draw.ellipse((116, -34, 444, 234), fill=(255, 255, 255))
+    draw.ellipse((271, 181, 649, 469), fill=(255, 255, 255))
+
+    font = _load_cjk_or_default_font(28)
+    draw.text((195, 65), "FIRST TOP", font=font, fill=(18, 18, 18))
+    draw.text((205, 120), "FIRST BOT", font=font, fill=(18, 18, 18))
+    draw.text((370, 290), "SECOND TOP", font=font, fill=(18, 18, 18))
+    draw.text((350, 345), "SECOND BOT", font=font, fill=(18, 18, 18))
+
+    rgb = np.asarray(img)
+    dets = [
+        TileDetection(box=(190, 60, 365, 102), poly=None, score=0.95, tile_idx=0),
+        TileDetection(box=(200, 115, 370, 158), poly=None, score=0.94, tile_idx=0),
+        TileDetection(box=(365, 285, 565, 327), poly=None, score=0.95, tile_idx=0),
+        TileDetection(box=(345, 340, 570, 383), poly=None, score=0.95, tile_idx=0),
+    ]
+    groups = group_detections(rgb, dets, "vertical-strip")
+    assert len(groups) == 2
+    assert all(g.enclosed for g in groups)
+    assert all(g.inner_box is not None for g in groups)
+    assert all(g.fill_hex == "#FFFFFF" for g in groups)
+    assert len(groups[0].detections) == 2
+    assert len(groups[1].detections) == 2
+    # Top bubble comes first and its inner_box stays above the bottom bubble's text
+    assert groups[0].text_box[1] < groups[1].text_box[1]
+    assert groups[0].inner_box is not None and groups[1].inner_box is not None
+    assert groups[0].inner_box[3] < groups[1].text_box[1]
+    assert groups[1].inner_box[1] > groups[0].text_box[3]
+
+
+def test_borderless_multiline_text_groups_only_without_divider() -> None:
+    """Stacked unboxed lines merge on uniform background, but never across a dark divider line."""
+    from app.pipeline.association import group_detections
+    from app.pipeline.slicer import TileDetection
+
+    img = Image.new("RGB", (800, 700), (255, 255, 255))
+    draw = ImageDraw.Draw(img)
+    font = _load_cjk_or_default_font(28)
+    # Pair 1: uniform background, close vertical gap -> should group into 1 unboxed caption
+    draw.text((120, 80), "BORDERLESS ONE", font=font, fill=(20, 20, 20))
+    draw.text((130, 132), "BORDERLESS TWO", font=font, fill=(20, 20, 20))
+
+    # Pair 2: separated by a dark horizontal panel divider -> must stay 2 distinct groups
+    draw.text((120, 400), "ABOVE DIVIDER", font=font, fill=(20, 20, 20))
+    draw.line((40, 456, 760, 456), fill=(15, 15, 15), width=5)
+    draw.text((120, 472), "BELOW DIVIDER", font=font, fill=(20, 20, 20))
+
+    rgb = np.asarray(img)
+    dets = [
+        TileDetection(box=(115, 76, 390, 118), poly=None, score=0.92, tile_idx=0),
+        TileDetection(box=(125, 128, 400, 170), poly=None, score=0.91, tile_idx=0),
+        TileDetection(box=(115, 396, 370, 438), poly=None, score=0.92, tile_idx=0),
+        TileDetection(box=(115, 468, 370, 510), poly=None, score=0.92, tile_idx=0),
+    ]
+    groups = group_detections(rgb, dets, "vertical-strip")
+    assert len(groups) == 3
+    assert len(groups[0].detections) == 2
+    assert groups[0].enclosed is False
+    assert groups[0].inner_box is None
+    assert len(groups[1].detections) == 1
+    assert len(groups[2].detections) == 1
+
+
 def test_normalized_upright_coordinates_strict_bounds() -> None:
     """Normalized boxes satisfy 0<=x,y, width>0, height>0, x+width<=1, y+height<=1."""
     from app.pipeline.association import normalize_pixel_box

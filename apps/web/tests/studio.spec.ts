@@ -290,23 +290,23 @@ async function startMockServers(): Promise<MockServerHandle> {
 async function configureMockEndpoints(page: import("@playwright/test").Page, port: number) {
   await page.goto("/settings");
   await page.getByTestId("settings-worker-url").fill(`http://127.0.0.1:${port}`);
-  await page.getByTestId("settings-worker-consent").check();
   await page.getByTestId("settings-test-worker").click();
   await expect(page.getByTestId("settings-worker-health")).toContainText("cpu-mock");
+  await expect(page.getByTestId("settings-worker-consent")).toBeChecked();
 
   await page.getByTestId("settings-provider-url").fill(`http://localhost:${port}/v1`);
   await page.getByTestId("settings-provider-key").fill("sk-e2e-secret-do-not-export");
-  await page.getByTestId("settings-bind-key").click();
-  await expect(page.getByTestId("settings-key-status")).toContainText("Yes");
-
-  await page.getByTestId("settings-provider-consent").check();
   await page.getByTestId("settings-fetch-models").click();
+  await expect(page.getByTestId("settings-key-status")).toContainText("Saved");
   await expect(page.getByTestId("settings-discovered-models")).toBeVisible();
+  await expect(page.getByTestId("settings-provider-consent")).toBeChecked();
 
+  await page.getByTestId("settings-advanced-toggle").click();
   await page.getByTestId("settings-preview-probe").click();
   await expect(page.getByTestId("settings-probe-preview")).toContainText("/v1/chat/completions");
+
   await page.getByTestId("settings-send-probe").click();
-  await expect(page.getByTestId("settings-status")).toContainText("Probe passed");
+  await expect(page.getByTestId("settings-status")).toContainText(/Connected/i);
 }
 
 test.describe("Manglify Phase 5 Web Reader and Studio E2E", () => {
@@ -351,6 +351,8 @@ test.describe("Manglify Phase 5 Web Reader and Studio E2E", () => {
       await expect(page.getByTestId("loaded-chapter-summary")).toContainText("page2.png");
       await page.getByTestId("home-open-reader").click();
       await expect(page).toHaveURL(/\/reader$/);
+      // Manual region selection is removed from Reader in favor of automatic bubble detection
+      await expect(page.getByTestId("scope-region-btn")).toHaveCount(0);
 
       await page.getByTestId("translate-page-btn").click();
       await expect(page.getByTestId("reader-progress-stage")).toHaveAttribute(
@@ -364,6 +366,7 @@ test.describe("Manglify Phase 5 Web Reader and Studio E2E", () => {
       // Default SFX preference ("preserve") leaves original SFX artwork untouched
       await expect(b2).toHaveAttribute("data-mode", "none");
 
+      await page.getByTestId("reader-options-toggle").click();
       await page.getByTestId("sfx-preference").selectOption("caption");
       await expect(b2).toHaveAttribute("data-mode", "caption");
       await expect(b2).toContainText("KRAAK!");
@@ -475,6 +478,7 @@ test.describe("Manglify Phase 5 Web Reader and Studio E2E", () => {
 
       // Redacted transfer export/import review & Privacy clear controls
       await page.getByTestId("nav-settings").click();
+      await page.getByTestId("settings-advanced-toggle").click();
       await page.getByTestId("settings-export-transfer").click();
       const exported = await page.getByTestId("settings-export-output").inputValue();
       expect(exported).toContain("Kurogane");
@@ -512,6 +516,7 @@ test.describe("Manglify Phase 5 Web Reader and Studio E2E", () => {
         buffer: studioSinglePng,
       });
       await page.getByTestId("home-open-reader").click();
+      await page.getByTestId("reader-options-toggle").click();
       await page.getByTestId("reader-cleaning").selectOption("inpaint");
       await page.getByTestId("translate-page-btn").click();
       await expect(page.locator('[data-region-id$="::b1"]')).toContainText("First bubble line");

@@ -36,6 +36,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { createWebAiFetch } from "./ai-fetch";
 import {
   ArchiveError,
   BoundedPageWindow,
@@ -623,6 +624,7 @@ export function WebWorkspaceProvider({ children }: { children: React.ReactNode }
           mgr.resolveProviderCredential(providerId, origin),
         prompt: state.prompt,
         promptVersion: state.promptVersion,
+        fetchImpl: createWebAiFetch(),
       },
     };
   }, []);
@@ -1825,6 +1827,7 @@ export function WebWorkspaceProvider({ children }: { children: React.ReactNode }
         consents: Object.values(state.consents),
         resolveCredential: ({ providerId: pid, origin }) =>
           mgr.resolveProviderCredential(pid, origin),
+        fetchImpl: createWebAiFetch(),
       });
       if (!res.ok && res.error && /fetch|network/i.test(res.error)) {
         const pageOrigin =
@@ -1890,6 +1893,7 @@ export function WebWorkspaceProvider({ children }: { children: React.ReactNode }
         consents: Object.values(state.consents),
         resolveCredential: ({ providerId: pid, origin }: { providerId: string; origin: string }) =>
           mgr.resolveProviderCredential(pid, origin),
+        fetchImpl: createWebAiFetch(),
       };
       const result = await testConnection(provider, ctx, { previewOnly: false, probeVision });
       if (!result.ok && result.errorCategory === "network") {

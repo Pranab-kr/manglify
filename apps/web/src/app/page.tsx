@@ -3,17 +3,11 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import {
-  MAX_ARCHIVE_ENTRIES,
-  MAX_ARCHIVE_EXPANDED_BYTES,
-  MAX_DECODED_IMAGE_PIXELS,
-} from "@/lib/archive";
 import { useWebWorkspace } from "@/lib/workspace-context";
 
 export default function HomePage() {
   const router = useRouter();
-  const { archiveName, sourceKind, pages, lastError, clearError, loadFiles, closeChapter } =
-    useWebWorkspace();
+  const { archiveName, pages, lastError, clearError, loadFiles, closeChapter } = useWebWorkspace();
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
@@ -32,31 +26,28 @@ export default function HomePage() {
     if (!files || files.length === 0) return;
     setLoading(true);
     try {
-      const ok = await loadFiles(files);
-      if (ok) {
-        // Keep focus responsive; user can inspect loaded summary or jump straight to Reader
-      }
+      await loadFiles(files);
     } finally {
       setLoading(false);
     }
   };
 
   return (
-    <div className="mx-auto flex max-w-6xl flex-col gap-6 px-4 py-8">
+    <div className="mx-auto flex max-w-4xl flex-col gap-6 px-4 py-8">
       <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-6 shadow-xl">
-        <div className="flex flex-col gap-2">
+        <div className="flex flex-col gap-1.5">
           <h1 className="text-2xl font-bold tracking-tight text-white">
-            Read &amp; Translate Local Manga Chapters
+            Translate Manga &amp; Webtoons
           </h1>
-          <p className="max-w-3xl text-sm text-slate-300">
-            All archives, folders, and images are unpacked and decoded strictly inside your browser.
-            Zero archive or page files are ever uploaded to a Manglify server.
+          <p className="text-sm text-slate-300">
+            Drop images, a chapter folder, or a CBZ/ZIP file. Speech bubbles are detected and
+            translated automatically — your files stay on your device.
           </p>
         </div>
 
         {/* Dropzone */}
         <section
-          aria-label="Local manga file dropzone"
+          aria-label="Manga file dropzone"
           data-testid="home-dropzone"
           onDragOver={(ev) => {
             ev.preventDefault();
@@ -70,7 +61,7 @@ export default function HomePage() {
               void handleFiles(ev.dataTransfer.files);
             }
           }}
-          className={`mt-5 flex flex-col items-center justify-center rounded-xl border-2 border-dashed p-8 text-center transition ${
+          className={`mt-5 flex flex-col items-center justify-center rounded-xl border-2 border-dashed p-10 text-center transition ${
             dragging
               ? "border-sky-400 bg-sky-950/40"
               : "border-slate-700 bg-slate-950/60 hover:border-slate-500"
@@ -78,18 +69,16 @@ export default function HomePage() {
         >
           <p className="text-sm font-semibold text-slate-200">
             {loading
-              ? "Unpacking and validating images locally..."
-              : "Drop a CBZ/ZIP archive, chapter folder, or image files here"}
+              ? "Opening your files..."
+              : "Drop images, a chapter folder, or a CBZ / ZIP file here"}
           </p>
           <p className="mt-1 text-xs text-slate-400">
-            Natural page order · Max {MAX_ARCHIVE_ENTRIES} entries ·{" "}
-            {Math.round(MAX_ARCHIVE_EXPANDED_BYTES / (1024 * 1024))} MiB expanded ·{" "}
-            {Math.round(MAX_DECODED_IMAGE_PIXELS / 1_000_000)} MP per-image ceiling
+            Supports PNG, JPG, WebP, AVIF, and CBZ / ZIP (RAR and CBR are not supported)
           </p>
 
           <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
             <label className="cursor-pointer rounded-lg bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-500">
-              Choose Images / CBZ / ZIP
+              Choose Images or CBZ / ZIP
               <input
                 ref={fileInputRef}
                 data-testid="home-file-input"
@@ -107,7 +96,7 @@ export default function HomePage() {
             </label>
 
             <label className="cursor-pointer rounded-lg border border-slate-700 bg-slate-800 px-4 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-700">
-              Choose Chapter Folder
+              Choose Folder
               <input
                 ref={folderInputRef}
                 data-testid="home-folder-input"
@@ -125,7 +114,7 @@ export default function HomePage() {
           </div>
         </section>
 
-        {/* Error / Unsupported format notice */}
+        {/* Error notice */}
         {lastError && (
           <div
             role="alert"
@@ -134,12 +123,10 @@ export default function HomePage() {
           >
             <div className="flex items-start justify-between gap-3">
               <div>
-                <div className="font-bold">
-                  {lastError.code ? `Unable to open (${lastError.code})` : "Unable to open file"}
-                </div>
+                <div className="font-bold">Could not open file</div>
                 <p className="mt-1">{lastError.message}</p>
                 {lastError.suggestion && (
-                  <p className="mt-1 text-rose-200/90">Suggestion: {lastError.suggestion}</p>
+                  <p className="mt-1 text-rose-200/90">{lastError.suggestion}</p>
                 )}
               </div>
               <button
@@ -153,7 +140,7 @@ export default function HomePage() {
           </div>
         )}
 
-        {/* Active loaded summary */}
+        {/* Loaded chapter summary */}
         {pages.length > 0 && (
           <div
             data-testid="loaded-chapter-summary"
@@ -161,12 +148,10 @@ export default function HomePage() {
           >
             <div className="text-xs">
               <div className="font-bold text-emerald-200">
-                Loaded {archiveName} ({pages.length} page{pages.length === 1 ? "" : "s"} ·{" "}
-                {sourceKind})
+                Ready: {archiveName} ({pages.length} {pages.length === 1 ? "page" : "pages"})
               </div>
               <div className="mt-1 text-slate-300">
-                First page: <span className="font-mono">{pages[0]?.entry.displayPath}</span> (
-                {pages[0]?.entry.width}x{pages[0]?.entry.height})
+                First page: <span className="font-mono">{pages[0]?.entry.displayPath}</span>
               </div>
             </div>
             <div className="flex flex-wrap gap-2">
@@ -184,82 +169,50 @@ export default function HomePage() {
                 data-testid="home-open-studio"
                 className="rounded-lg border border-slate-700 bg-slate-800 px-4 py-2 text-xs font-semibold text-slate-100 hover:bg-slate-700"
               >
-                Open in Studio
+                Edit in Studio
               </Link>
               <button
                 type="button"
                 onClick={closeChapter}
                 className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-300 hover:bg-slate-800"
               >
-                Close Chapter
+                Close
               </button>
             </div>
           </div>
         )}
       </section>
 
-      {/* Supported Formats & Companion Extension */}
-      <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
-        <section className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5">
-          <h2 className="text-sm font-bold text-white">
-            Supported Local Formats &amp; Safety Bounds
-          </h2>
-          <ul className="mt-3 space-y-2 text-xs text-slate-300">
-            <li>
-              <strong className="text-slate-100">Images:</strong> JPEG, PNG, WebP, and
-              browser-supported AVIF. Files are validated by magic bytes and image headers before
-              decoding.
-            </li>
-            <li>
-              <strong className="text-slate-100">Archives &amp; Folders:</strong> ZIP / CBZ archives
-              (unpacked in a Web Worker with zip-slip, nested archive, duplicate entry, 500-entry,
-              256 MiB, and 32 MP guards) and local folders via directory picker.
-            </li>
-            <li>
-              <strong className="text-slate-100">CBR / RAR Notice:</strong> CBR archives are not
-              unpacked directly because Manglify avoids un-audited RAR decoders. Convert `.cbr` to
-              `.cbz` / `.zip` or extract its raster pages locally.
-            </li>
-            <li>
-              <strong className="text-slate-100">Session Re-open:</strong> Reopening a local chapter
-              after closing or reloading requires reselecting the file; saved Studio edits attach
-              automatically via SHA-256 source digest.
-            </li>
-          </ul>
-        </section>
-
-        <section className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5">
-          <h2 className="text-sm font-bold text-white">Browser Extension &amp; Local AI Pairing</h2>
-          <p className="mt-2 text-xs text-slate-300">
-            Use the Manglify web reader for local archives and full Studio typesetting, or pair with
-            the Manglify Chrome/Firefox MV3 extension when reading online manga pages or connecting
-            from an HTTPS origin to a local or paired PC worker.
+      {/* Simple 3-step quick guide */}
+      <section className="grid grid-cols-1 gap-4 md:grid-cols-3">
+        <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
+          <div className="text-xs font-bold text-sky-300">1. Setup Once</div>
+          <p className="mt-1 text-xs text-slate-300">
+            Add your AI API key and check your local text scanner in{" "}
+            <Link href="/settings" prefetch={true} className="text-sky-400 underline">
+              Settings
+            </Link>
+            .
           </p>
-          <div className="mt-4 flex flex-wrap gap-2">
-            <Link
-              href="/settings"
-              prefetch={true}
-              className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700"
-            >
-              Configure Worker &amp; AI Provider
-            </Link>
-            <Link
-              href="/glossaries"
-              prefetch={true}
-              className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700"
-            >
-              Manage Series Glossaries
-            </Link>
-            <Link
-              href="/privacy"
-              prefetch={true}
-              className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700"
-            >
-              Privacy &amp; Data Controls
-            </Link>
-          </div>
-        </section>
-      </div>
+        </div>
+        <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
+          <div className="text-xs font-bold text-sky-300">2. Auto-Detect &amp; Translate</div>
+          <p className="mt-1 text-xs text-slate-300">
+            Open any manga or webtoon page and click <strong>Translate</strong>. Speech bubbles are
+            detected and replaced automatically.
+          </p>
+        </div>
+        <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
+          <div className="text-xs font-bold text-sky-300">3. Fine-Tune &amp; Export</div>
+          <p className="mt-1 text-xs text-slate-300">
+            Need to tweak a line or export a translated chapter? Use{" "}
+            <Link href="/studio" prefetch={true} className="text-sky-400 underline">
+              Studio
+            </Link>{" "}
+            anytime.
+          </p>
+        </div>
+      </section>
     </div>
   );
 }

@@ -3,9 +3,26 @@
 import type { Cleaning, ReadingDirection, SourceLanguage } from "@manglify/shared/contracts";
 import type { SfxPreference } from "@manglify/shared/layout";
 import Link from "next/link";
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { PageStage } from "@/components/PageStage";
 import { type ReaderViewMode, useWebWorkspace } from "@/lib/workspace-context";
+
+function formatStageLabel(stage: string | undefined): string {
+  switch (stage) {
+    case "recognizing":
+      return "Detecting text bubbles…";
+    case "translating":
+      return "Translating…";
+    case "completed":
+      return "Done";
+    case "failed":
+      return "Translation failed";
+    case "cancelled":
+      return "Stopped";
+    default:
+      return "Ready";
+  }
+}
 
 export default function ReaderPage() {
   const {
@@ -22,16 +39,11 @@ export default function ReaderPage() {
     compareOriginal,
     holdCompare,
     selectedRegionId,
-    cropMode,
-    cropBounds,
     expiredPatchPolicy,
-    activeGlossary,
     loadFiles,
     focusPage,
     setViewMode,
     setSelectedRegionId,
-    setCropMode,
-    setCropBounds,
     setCompareOriginal,
     setHoldCompare,
     translateScope,
@@ -40,11 +52,10 @@ export default function ReaderPage() {
     updateWorkerSettings,
     updateSfxPreference,
     updateAllowSeamNeighbors,
-    setWorkerConsent,
-    setProviderConsent,
     clearError,
   } = useWebWorkspace();
 
+  const [optionsOpen, setOptionsOpen] = useState(false);
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
   const stripSlotRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const effectiveCompare = compareOriginal || holdCompare;
@@ -104,7 +115,6 @@ export default function ReaderPage() {
       }
       if (ev.key === "ArrowLeft") {
         ev.preventDefault();
-        // In RTL manga mode, ArrowLeft advances to next page; LTR goes previous
         stepPage(settings.worker.options.readingDirection === "rtl" ? 1 : -1);
       } else if (ev.key === "ArrowRight") {
         ev.preventDefault();
@@ -129,11 +139,11 @@ export default function ReaderPage() {
     viewMode,
   ]);
 
-  const primaryProvider = settings.providers[settings.primaryProviderId];
   const providerConsentActive = Boolean(
     settings.consents[settings.primaryProviderId] &&
       !settings.consents[settings.primaryProviderId]?.revoked,
   );
+  const setupIncomplete = !settings.worker.consentGranted || !providerConsentActive;
 
   const selectedContext = (() => {
     for (let pIdx = 0; pIdx < pages.length; pIdx += 1) {
@@ -154,12 +164,13 @@ export default function ReaderPage() {
 
   return (
     <div className="mx-auto flex max-w-7xl flex-col gap-4 px-4 py-4">
-      {/* Control Toolbar */}
+      {/* Clean Single-Row Toolbar */}
       <section className="rounded-xl border border-slate-800 bg-slate-900/90 p-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          {/* Primary actions */}
           <div className="flex flex-wrap items-center gap-2">
-            <label className="cursor-pointer rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-semibold hover:bg-slate-700">
-              Load File / CBZ
+            <label className="cursor-pointer rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-100 hover:bg-slate-700">
+              Open File
               <input
                 data-testid="reader-file-input"
                 type="file"
@@ -175,16 +186,51 @@ export default function ReaderPage() {
               />
             </label>
 
-            {/* View mode switcher */}
+            <button
+              type="button"
+              data-testid="translate-page-btn"
+              disabled={pages.length === 0 || isTranslating}
+              onClick={() => void translateScope("page")}
+              className="rounded-lg bg-sky-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+            >
+              {isTranslating ? "Translating…" : "Translate Page"}
+            </button>
+
+            {pages.length > 1 && (
+              <button
+                type="button"
+                data-testid="translate-chapter-btn"
+                disabled={isTranslating}
+                onClick={() => void translateScope("chapter")}
+                className="rounded-lg border border-sky-700 bg-sky-950/60 px-3 py-1.5 text-xs font-semibold text-sky-200 hover:bg-sky-900/60 disabled:opacity-50"
+              >
+                Translate All ({pages.length})
+              </button>
+            )}
+
+            {isTranslating && (
+              <button
+                type="button"
+                data-testid="cancel-translation-btn"
+                onClick={cancelTranslation}
+                className="rounded-lg border border-rose-700 bg-rose-950/60 px-3 py-1.5 text-xs font-semibold text-rose-200 hover:bg-rose-900/60"
+              >
+                Stop
+              </button>
+            )}
+          </div>
+
+          {/* Reading & View controls */}
+          <div className="flex flex-wrap items-center gap-2">
             <fieldset
-              aria-label="Reading layout"
+              aria-label="Page layout"
               className="m-0 inline-flex rounded-lg border border-slate-700 bg-slate-950 p-0.5"
             >
               {(
                 [
                   ["single", "Single"],
-                  ["rtl-spread", "RTL Spread"],
-                  ["vertical-strip", "Vertical Strip"],
+                  ["rtl-spread", "Spread"],
+                  ["vertical-strip", "Strip"],
                 ] as Array<[ReaderViewMode, string]>
               ).map(([mode, label]) => (
                 <button
@@ -202,112 +248,6 @@ export default function ReaderPage() {
               ))}
             </fieldset>
 
-            <select
-              aria-label="Source language"
-              data-testid="reader-source-lang"
-              value={settings.worker.options.sourceLang}
-              onChange={(ev) => {
-                void updateWorkerSettings({
-                  options: { sourceLang: ev.target.value as SourceLanguage },
-                });
-              }}
-              className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs"
-            >
-              <option value="auto">Lang: Auto</option>
-              <option value="ja">Japanese (JA)</option>
-              <option value="ko">Korean (KO)</option>
-              <option value="zh">Chinese (ZH)</option>
-            </select>
-
-            <select
-              aria-label="Reading direction"
-              data-testid="reader-reading-dir"
-              value={settings.worker.options.readingDirection}
-              onChange={(ev) => {
-                const dir = ev.target.value as ReadingDirection;
-                void updateWorkerSettings({ options: { readingDirection: dir } });
-                if (dir === "vertical-strip") {
-                  setViewMode("vertical-strip");
-                }
-              }}
-              className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs"
-            >
-              <option value="rtl">Order: RTL</option>
-              <option value="ltr">Order: LTR</option>
-              <option value="vertical-strip">Order: Vertical Strip</option>
-            </select>
-
-            <select
-              aria-label="Cleaning mode"
-              data-testid="reader-cleaning"
-              value={settings.worker.options.cleaning}
-              onChange={(ev) => {
-                void updateWorkerSettings({ options: { cleaning: ev.target.value as Cleaning } });
-              }}
-              className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs"
-            >
-              <option value="solid">Cleaning: Solid</option>
-              <option value="none">Cleaning: Caption Only</option>
-              <option value="inpaint">Cleaning: Patch</option>
-            </select>
-          </div>
-
-          {/* Scope & Compare Controls */}
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              data-testid="scope-region-btn"
-              aria-pressed={cropMode}
-              onClick={() => {
-                const next = !cropMode;
-                setCropMode(next);
-                if (next && !cropBounds) {
-                  setCropBounds({ x: 0.1, y: 0.1, width: 0.5, height: 0.4 });
-                }
-              }}
-              className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold ${
-                cropMode
-                  ? "border-sky-500 bg-sky-950 text-sky-200"
-                  : "border-slate-700 bg-slate-800 text-slate-200"
-              }`}
-            >
-              {cropMode ? "Region Selected" : "Select Region"}
-            </button>
-
-            <button
-              type="button"
-              data-testid="translate-page-btn"
-              disabled={pages.length === 0 || isTranslating}
-              onClick={() => {
-                void translateScope(cropMode && cropBounds ? "region" : "page");
-              }}
-              className="rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
-            >
-              {cropMode && cropBounds ? "Translate Region" : "Translate Page"}
-            </button>
-
-            <button
-              type="button"
-              data-testid="translate-chapter-btn"
-              disabled={pages.length === 0 || isTranslating}
-              onClick={() => {
-                void translateScope("chapter");
-              }}
-              className="rounded-lg border border-sky-700 bg-sky-950/60 px-3 py-1.5 text-xs font-semibold text-sky-200 hover:bg-sky-900/60 disabled:opacity-50"
-            >
-              Translate Chapter ({pages.length}p)
-            </button>
-
-            <button
-              type="button"
-              data-testid="cancel-translation-btn"
-              disabled={!isTranslating}
-              onClick={cancelTranslation}
-              className="rounded-lg border border-rose-700 bg-rose-950/60 px-2.5 py-1.5 text-xs font-semibold text-rose-200 disabled:opacity-40"
-            >
-              Cancel
-            </button>
-
             <button
               type="button"
               data-testid="compare-toggle"
@@ -316,10 +256,10 @@ export default function ReaderPage() {
               className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold ${
                 compareOriginal
                   ? "border-amber-500 bg-amber-950/60 text-amber-200"
-                  : "border-slate-700 bg-slate-800 text-slate-200"
+                  : "border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
               }`}
             >
-              {compareOriginal ? "View: Original" : "View: English"}
+              {compareOriginal ? "Original" : "English"}
             </button>
 
             <button
@@ -337,138 +277,171 @@ export default function ReaderPage() {
               Hold Original
             </button>
 
-            <label className="flex items-center gap-1.5 text-xs text-slate-300">
-              <span>SFX</span>
-              <select
-                data-testid="sfx-preference"
-                value={settings.sfxPreference}
-                onChange={(ev) => void updateSfxPreference(ev.target.value as SfxPreference)}
-                className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-100"
-              >
-                <option value="preserve">Preserve art (default)</option>
-                <option value="caption">Caption</option>
-                <option value="clean-and-replace">Clean &amp; Replace</option>
-              </select>
-            </label>
-          </div>
-        </div>
-
-        {/* Consent / Destination Disclosure + Progress Row */}
-        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-3 border-t border-slate-800 pt-2.5 text-[11px] text-slate-300">
-          <div className="flex flex-wrap items-center gap-3">
-            <label className="flex cursor-pointer items-center gap-1.5">
-              <input
-                type="checkbox"
-                data-testid="reader-consent-ocr"
-                checked={settings.worker.consentGranted}
-                onChange={(ev) => void setWorkerConsent(ev.target.checked)}
-              />
-              <span>
-                OCR Worker: <code className="text-sky-300">{settings.worker.baseUrl}</code>
-              </span>
-            </label>
-
-            <label className="flex cursor-pointer items-center gap-1.5">
-              <input
-                type="checkbox"
-                data-testid="reader-consent-provider"
-                checked={providerConsentActive}
-                onChange={(ev) => {
-                  if (primaryProvider) {
-                    void setProviderConsent(primaryProvider.id, {
-                      allowVision: false,
-                      revoked: !ev.target.checked,
-                    });
-                  }
-                }}
-              />
-              <span>
-                AI Text:{" "}
-                <code className="text-sky-300">
-                  {primaryProvider?.baseUrl ?? "none"} ({primaryProvider?.model ?? "none"})
-                </code>
-              </span>
-            </label>
-
-            {viewMode === "vertical-strip" && (
-              <label className="flex cursor-pointer items-center gap-1.5">
-                <input
-                  type="checkbox"
-                  data-testid="reader-seam-toggle"
-                  checked={settings.allowSeamNeighbors}
-                  onChange={(ev) => void updateAllowSeamNeighbors(ev.target.checked)}
-                />
-                <span>Cross-file seams</span>
-              </label>
-            )}
-
-            <span className="text-slate-400">
-              Glossary: <strong className="text-slate-200">{activeGlossary.seriesId}</strong> (
-              {activeGlossary.terms.length} terms)
-            </span>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-3">
-            <span
-              data-testid="reader-progress-stage"
-              data-stage={progress?.stage ?? "idle"}
-              className="rounded bg-slate-800 px-2 py-0.5 font-semibold text-slate-200"
-            >
-              {progress?.stage ?? "idle"}
-            </span>
-            <span data-testid="reader-progress-counts">
-              {totalTranslated} / {totalRegions} translated
-            </span>
-            <span data-testid="reader-cache-badge" className="text-slate-400">
-              {lastCacheBadge}
-            </span>
-            <span className="text-slate-500">metrics: {fontLoaded ? "canvas" : "fallback"}</span>
-          </div>
-        </div>
-
-        {/* Numeric/Keyboard Corner Adjustment when Region Selection is Active */}
-        {cropMode && cropBounds && (
-          <div
-            data-testid="reader-crop-controls"
-            className="mt-2.5 flex flex-wrap items-center gap-3 border-t border-slate-800 pt-2 text-xs"
-          >
-            <span className="font-semibold text-sky-300">Region Box (normalized):</span>
-            {(["x", "y", "width", "height"] as const).map((field) => (
-              <label key={field} className="flex items-center gap-1">
-                <span className="text-slate-400">{field}</span>
-                <input
-                  type="number"
-                  step="0.02"
-                  min={field === "x" || field === "y" ? 0 : 0.05}
-                  max={1}
-                  value={Number(cropBounds[field].toFixed(2))}
-                  onChange={(ev) => {
-                    const raw = Number(ev.target.value);
-                    if (!Number.isFinite(raw)) return;
-                    const next = { ...cropBounds, [field]: Math.max(0, Math.min(1, raw)) };
-                    next.width = Math.max(0.05, Math.min(next.width, 1 - next.x));
-                    next.height = Math.max(0.05, Math.min(next.height, 1 - next.y));
-                    setCropBounds(next);
-                  }}
-                  className="w-16 rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 font-mono text-xs"
-                />
-              </label>
-            ))}
             <button
               type="button"
-              onClick={() => {
-                setCropMode(false);
-                setCropBounds(null);
-              }}
-              className="rounded border border-slate-700 px-2 py-0.5 text-xs hover:bg-slate-800"
+              data-testid="reader-options-toggle"
+              aria-expanded={optionsOpen}
+              onClick={() => setOptionsOpen((v) => !v)}
+              className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold ${
+                optionsOpen
+                  ? "border-sky-500 bg-sky-950/60 text-sky-200"
+                  : "border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
+              }`}
             >
-              Clear Crop
+              Options {optionsOpen ? "▴" : "▾"}
             </button>
+          </div>
+        </div>
+
+        {/* Collapsible Options Panel (hidden by default to reduce clutter) */}
+        {optionsOpen && (
+          <div
+            data-testid="reader-options-panel"
+            className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-slate-800 pt-3 text-xs"
+          >
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="flex items-center gap-1.5 text-slate-300">
+                <span>Language</span>
+                <select
+                  aria-label="Source language"
+                  data-testid="reader-source-lang"
+                  value={settings.worker.options.sourceLang}
+                  onChange={(ev) => {
+                    void updateWorkerSettings({
+                      options: { sourceLang: ev.target.value as SourceLanguage },
+                    });
+                  }}
+                  className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-slate-100"
+                >
+                  <option value="auto">Auto-detect</option>
+                  <option value="ja">Japanese</option>
+                  <option value="ko">Korean</option>
+                  <option value="zh">Chinese</option>
+                </select>
+              </label>
+
+              <label className="flex items-center gap-1.5 text-slate-300">
+                <span>Order</span>
+                <select
+                  aria-label="Reading direction"
+                  data-testid="reader-reading-dir"
+                  value={settings.worker.options.readingDirection}
+                  onChange={(ev) => {
+                    const dir = ev.target.value as ReadingDirection;
+                    void updateWorkerSettings({ options: { readingDirection: dir } });
+                    if (dir === "vertical-strip") {
+                      setViewMode("vertical-strip");
+                    }
+                  }}
+                  className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-slate-100"
+                >
+                  <option value="rtl">Right to Left (Manga)</option>
+                  <option value="ltr">Left to Right</option>
+                  <option value="vertical-strip">Vertical Strip (Webtoon)</option>
+                </select>
+              </label>
+
+              <label className="flex items-center gap-1.5 text-slate-300">
+                <span>Bubble Fill</span>
+                <select
+                  aria-label="Bubble fill style"
+                  data-testid="reader-cleaning"
+                  value={settings.worker.options.cleaning}
+                  onChange={(ev) => {
+                    void updateWorkerSettings({
+                      options: { cleaning: ev.target.value as Cleaning },
+                    });
+                  }}
+                  className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-slate-100"
+                >
+                  <option value="solid">Clean fill (default)</option>
+                  <option value="none">Floating captions</option>
+                  <option value="inpaint">Smart patch (beta)</option>
+                </select>
+              </label>
+
+              <label className="flex items-center gap-1.5 text-slate-300">
+                <span>Sound Effects</span>
+                <select
+                  data-testid="sfx-preference"
+                  value={settings.sfxPreference}
+                  onChange={(ev) => void updateSfxPreference(ev.target.value as SfxPreference)}
+                  className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-slate-100"
+                >
+                  <option value="preserve">Keep original art</option>
+                  <option value="caption">Show caption</option>
+                  <option value="clean-and-replace">Replace text</option>
+                </select>
+              </label>
+
+              {viewMode === "vertical-strip" && (
+                <label className="flex cursor-pointer items-center gap-1.5 text-slate-300">
+                  <input
+                    type="checkbox"
+                    data-testid="reader-seam-toggle"
+                    checked={settings.allowSeamNeighbors}
+                    onChange={(ev) => void updateAllowSeamNeighbors(ev.target.checked)}
+                  />
+                  <span>Join split strip bubbles</span>
+                </label>
+              )}
+            </div>
+
+            <span data-testid="reader-cache-badge" className="text-[11px] text-slate-400">
+              {lastCacheBadge}
+            </span>
+          </div>
+        )}
+
+        {/* Compact Status / Setup Strip */}
+        {(setupIncomplete || progress || totalRegions > 0) && (
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 pt-2 text-xs">
+            {setupIncomplete ? (
+              <div className="flex flex-wrap items-center gap-2 text-amber-200">
+                <span>
+                  Finish setting up your OCR scanner and AI translator to translate pages.
+                </span>
+                <Link
+                  href="/settings"
+                  prefetch={true}
+                  className="rounded bg-amber-500/20 px-2 py-0.5 font-semibold text-amber-100 underline hover:bg-amber-500/30"
+                >
+                  Open Settings →
+                </Link>
+              </div>
+            ) : (
+              <div className="flex items-center gap-2 text-slate-300">
+                <span
+                  data-testid="reader-progress-stage"
+                  data-stage={progress?.stage ?? "idle"}
+                  className={`rounded px-2 py-0.5 text-[11px] font-semibold ${
+                    progress?.stage === "failed"
+                      ? "bg-rose-950 text-rose-200"
+                      : progress?.stage === "completed"
+                        ? "bg-emerald-950 text-emerald-200"
+                        : "bg-slate-800 text-slate-200"
+                  }`}
+                >
+                  {formatStageLabel(progress?.stage)}
+                </span>
+                {totalRegions > 0 && (
+                  <span data-testid="reader-progress-counts" className="text-slate-400">
+                    {totalTranslated} / {totalRegions} bubbles translated
+                  </span>
+                )}
+              </div>
+            )}
+
+            {!optionsOpen && (
+              <span data-testid="reader-cache-badge" className="sr-only">
+                {lastCacheBadge}
+              </span>
+            )}
           </div>
         )}
       </section>
 
-      {/* Error + Blocked Origin Mixed Content Diagnosis */}
+      {/* Plain-English Error Banner */}
       {lastError && (
         <div
           role="alert"
@@ -489,6 +462,15 @@ export default function ReaderPage() {
                   </ul>
                 </div>
               )}
+              <div className="mt-2">
+                <Link
+                  href="/settings"
+                  prefetch={true}
+                  className="font-semibold text-sky-300 underline hover:text-sky-200"
+                >
+                  Check connection in Settings →
+                </Link>
+              </div>
             </div>
             <button
               type="button"
@@ -504,17 +486,17 @@ export default function ReaderPage() {
       {/* Main Reader Area */}
       {pages.length === 0 ? (
         <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-800 bg-slate-900/40 p-12 text-center">
-          <p className="text-sm font-semibold text-slate-200">No chapter loaded in this session.</p>
+          <p className="text-sm font-semibold text-slate-200">No manga pages open yet.</p>
           <p className="mt-1 text-xs text-slate-400">
-            Select local images or a CBZ/ZIP file above, or open from the{" "}
+            Click <strong>Open File</strong> above, or drop images on the{" "}
             <Link href="/" prefetch={true} className="text-sky-400 underline">
-              Home dropzone
+              Home page
             </Link>
             .
           </p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1fr_300px]">
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1fr_290px]">
           <div
             className="flex flex-col gap-3"
             onTouchStart={(ev) => {
@@ -536,7 +518,7 @@ export default function ReaderPage() {
               }
             }}
           >
-            {/* Pagination Bar (Single & RTL Spread) */}
+            {/* Pagination Bar (only when multiple pages or not vertical strip) */}
             {viewMode !== "vertical-strip" && (
               <div className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900 px-3 py-2 text-xs">
                 <button
@@ -564,7 +546,7 @@ export default function ReaderPage() {
               </div>
             )}
 
-            {/* Stages */}
+            {/* Stages — auto-detected bubbles only (no manual crop overlay) */}
             {viewMode === "vertical-strip" ? (
               <div
                 data-testid="reader-vertical-strip"
@@ -591,15 +573,14 @@ export default function ReaderPage() {
                       sfxPreference={settings.sfxPreference}
                       compareOriginal={effectiveCompare}
                       selectedRegionId={selectedRegionId}
-                      cropMode={cropMode && idx === activePageIndex}
-                      cropBounds={cropBounds}
+                      cropMode={false}
+                      cropBounds={null}
                       expiredPatchPolicy={expiredPatchPolicy}
                       stripMode={true}
                       onSelectRegion={(rid) => {
                         focusPage(idx);
                         setSelectedRegionId(rid);
                       }}
-                      onChangeCropBounds={setCropBounds}
                     />
                   </div>
                 ))}
@@ -609,7 +590,6 @@ export default function ReaderPage() {
                 data-testid="reader-rtl-spread"
                 className="grid grid-cols-1 gap-3 md:grid-cols-2"
               >
-                {/* Right-to-left spread puts next page on the left and current page on the right */}
                 {spreadSecondPage ? (
                   <PageStage
                     page={spreadSecondPage}
@@ -637,11 +617,10 @@ export default function ReaderPage() {
                   sfxPreference={settings.sfxPreference}
                   compareOriginal={effectiveCompare}
                   selectedRegionId={selectedRegionId}
-                  cropMode={cropMode}
-                  cropBounds={cropBounds}
+                  cropMode={false}
+                  cropBounds={null}
                   expiredPatchPolicy={expiredPatchPolicy}
                   onSelectRegion={setSelectedRegionId}
-                  onChangeCropBounds={setCropBounds}
                 />
               </div>
             ) : (
@@ -655,20 +634,19 @@ export default function ReaderPage() {
                   sfxPreference={settings.sfxPreference}
                   compareOriginal={effectiveCompare}
                   selectedRegionId={selectedRegionId}
-                  cropMode={cropMode}
-                  cropBounds={cropBounds}
+                  cropMode={false}
+                  cropBounds={null}
                   expiredPatchPolicy={expiredPatchPolicy}
                   onSelectRegion={setSelectedRegionId}
-                  onChangeCropBounds={setCropBounds}
                 />
               )
             )}
           </div>
 
-          {/* Right Inspect Panel */}
+          {/* Clean Right Sidebar: Text Bubbles */}
           <aside className="flex flex-col gap-3 rounded-xl border border-slate-800 bg-slate-900/90 p-3 text-xs">
             <div className="flex items-center justify-between">
-              <h2 className="font-bold text-white">Region Inspector</h2>
+              <h2 className="font-bold text-white">Text Bubbles</h2>
               <Link
                 href="/studio"
                 prefetch={true}
@@ -680,43 +658,21 @@ export default function ReaderPage() {
             </div>
 
             {selectedContext ? (
-              <div data-testid="reader-region-detail" className="flex flex-col gap-2">
-                <div className="rounded border border-slate-800 bg-slate-950 p-2">
-                  <div className="text-[11px] text-slate-400">
-                    ID:{" "}
-                    <span className="font-mono text-slate-200">{selectedContext.region.id}</span>
-                  </div>
-                  <div className="mt-0.5 text-[11px] text-slate-400">
-                    Kind: {selectedContext.region.kind} · Status: {selectedContext.region.status}
-                  </div>
-                  <div className="mt-0.5 text-[11px] text-slate-400">
-                    OCR Confidence:{" "}
-                    {selectedContext.region.confidence !== null &&
-                    selectedContext.region.confidence !== undefined
-                      ? `${Math.round(selectedContext.region.confidence * 100)}%`
-                      : "Unavailable"}
-                  </div>
-                  <div className="mt-0.5 text-[11px] text-slate-400">
-                    Provider:{" "}
-                    {selectedContext.region.providerId && selectedContext.region.model
-                      ? `${selectedContext.region.providerId} / ${selectedContext.region.model}`
-                      : "None"}
-                  </div>
-                </div>
-
+              <div data-testid="reader-region-detail" className="flex flex-col gap-2.5">
                 <div>
-                  <div className="text-[11px] font-semibold text-slate-400">Source Text</div>
-                  <div className="mt-1 rounded border border-slate-800 bg-slate-950 p-2 font-mono text-slate-200">
+                  <div className="text-[11px] font-semibold text-slate-400">Original</div>
+                  <div className="mt-1 rounded-lg border border-slate-800 bg-slate-950 p-2.5 text-slate-200">
                     {selectedContext.region.sourceText || "(empty)"}
                   </div>
                 </div>
 
                 <div>
-                  <div className="text-[11px] font-semibold text-slate-400">
-                    English Translation
-                  </div>
-                  <div className="mt-1 rounded border border-slate-800 bg-slate-950 p-2 text-slate-100">
-                    {selectedContext.region.translatedText || "(original preserved)"}
+                  <div className="text-[11px] font-semibold text-slate-400">English</div>
+                  <div className="mt-1 rounded-lg border border-slate-800 bg-slate-950 p-2.5 text-slate-100">
+                    {selectedContext.region.translatedText ||
+                      (selectedContext.region.status === "failed"
+                        ? "Could not translate — original text kept"
+                        : "Not translated yet")}
                   </div>
                 </div>
 
@@ -733,38 +689,70 @@ export default function ReaderPage() {
                   }}
                   className="rounded-lg border border-sky-700 bg-sky-950 px-3 py-1.5 font-semibold text-sky-200 hover:bg-sky-900 disabled:opacity-40"
                 >
-                  Retry Selected Region
+                  Retry Translation
                 </button>
+
+                <details className="text-[11px] text-slate-400">
+                  <summary className="cursor-pointer select-none hover:text-slate-200">
+                    Details
+                  </summary>
+                  <div className="mt-1.5 space-y-0.5 rounded border border-slate-800 bg-slate-950 p-2">
+                    <div>Type: {selectedContext.region.kind}</div>
+                    <div>
+                      OCR confidence:{" "}
+                      {selectedContext.region.confidence !== null &&
+                      selectedContext.region.confidence !== undefined
+                        ? `${Math.round(selectedContext.region.confidence * 100)}%`
+                        : "N/A"}
+                    </div>
+                    {selectedContext.region.model && (
+                      <div>Model: {selectedContext.region.model}</div>
+                    )}
+                  </div>
+                </details>
               </div>
             ) : (
               <p className="text-slate-400">
-                Translate a page or click any overlay region to inspect OCR source text, confidence,
-                provider provenance, or retry a single bubble.
+                Click <strong>Translate Page</strong> to automatically find and translate every
+                speech bubble. Click any bubble on the page to inspect or retry it.
               </p>
             )}
 
-            <hr className="border-slate-800" />
-            <div className="flex flex-col gap-1.5 max-h-72 overflow-y-auto">
-              {(currentPage?.regions ?? []).map((reg) => (
-                <button
-                  key={reg.id}
-                  type="button"
-                  onClick={() => setSelectedRegionId(reg.id)}
-                  className={`rounded border px-2 py-1.5 text-left ${
-                    selectedRegionId === reg.id
-                      ? "border-sky-500 bg-sky-950/40"
-                      : "border-slate-800 bg-slate-950/70 hover:border-slate-700"
-                  }`}
-                >
-                  <div className="font-semibold text-slate-200">
-                    #{reg.orderIndex + 1} {reg.kind} ({reg.status})
-                  </div>
-                  <div className="truncate text-[11px] text-slate-400">
-                    {reg.translatedText || reg.sourceText}
-                  </div>
-                </button>
-              ))}
-            </div>
+            {(currentPage?.regions ?? []).length > 0 && (
+              <>
+                <hr className="border-slate-800" />
+                <div className="flex max-h-80 flex-col gap-1.5 overflow-y-auto">
+                  {(currentPage?.regions ?? []).map((reg) => {
+                    const dotColor =
+                      reg.status === "translated"
+                        ? "bg-emerald-400"
+                        : reg.status === "failed"
+                          ? "bg-rose-400"
+                          : "bg-slate-500";
+                    return (
+                      <button
+                        key={reg.id}
+                        type="button"
+                        onClick={() => setSelectedRegionId(reg.id)}
+                        className={`rounded-lg border px-2.5 py-2 text-left transition ${
+                          selectedRegionId === reg.id
+                            ? "border-sky-500 bg-sky-950/40"
+                            : "border-slate-800 bg-slate-950/70 hover:border-slate-700"
+                        }`}
+                      >
+                        <div className="flex items-center gap-1.5 font-semibold text-slate-200">
+                          <span className={`inline-block h-2 w-2 rounded-full ${dotColor}`} />
+                          <span>Bubble #{reg.orderIndex + 1}</span>
+                        </div>
+                        <div className="mt-0.5 truncate text-[11px] text-slate-400">
+                          {reg.translatedText || reg.sourceText}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
+            )}
           </aside>
         </div>
       )}

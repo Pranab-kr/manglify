@@ -57,6 +57,18 @@ export interface BlockedConnectionDiagnosis {
 
 export const DEFAULT_WEB_WORKER_URL = "http://127.0.0.1:8000";
 
+export function inferRouteFromBaseUrl(rawUrl: string): ProviderRoute {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (isLoopbackHostname(parsed.hostname)) {
+      return "loopback";
+    }
+  } catch {
+    // Fall back to cloud for non-parseable URLs while typing
+  }
+  return "cloud";
+}
+
 function normalizeOriginSafe(rawUrl: string): string {
   const parsed = new URL(rawUrl.trim());
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
@@ -138,11 +150,11 @@ export function diagnoseBlockedOriginOrMixedContent(params: {
       blockedByMixedContent: true,
       isLocalTarget: isLoopback,
       targetOrigin,
-      summary: `Browser blocked connection from ${parsedPage?.origin ?? pageOrigin} (HTTPS) to ${targetOrigin} (HTTP) due to mixed-content protections.`,
+      summary: `Your browser blocked connecting from this HTTPS page to an HTTP address (${targetOrigin}).`,
       actions: [
-        `Serve the ${isLoopback ? "local worker/model" : "LAN service"} over an HTTPS endpoint (for example, a trusted local TLS reverse proxy) matching the origin policy.`,
-        "Or install and use the paired Manglify browser extension, whose privileged background worker can reach approved local or paired endpoints.",
-        "Or run Manglify as a same-machine local reader over http://localhost alongside your local OCR worker and LLM.",
+        `Use an HTTPS endpoint for ${targetOrigin}.`,
+        "Or use the paired Manglify browser extension, which can connect directly to local services.",
+        "Or run Manglify as a same-machine local reader at http://127.0.0.1:3000.",
       ],
     };
   }
@@ -151,12 +163,16 @@ export function diagnoseBlockedOriginOrMixedContent(params: {
     blockedByMixedContent: false,
     isLocalTarget: isLoopback,
     targetOrigin,
-    summary: `Connection to ${targetOrigin} failed${rawMessage ? `: ${rawMessage}` : "."}`,
-    actions: [
-      `Verify the service at ${targetOrigin} is running and reachable from this device.`,
-      "Ensure the endpoint allows CORS requests from this exact web reader origin (no wildcard with credentials).",
-      "For mobile-to-PC pairing, configure an authenticated HTTPS endpoint or use the paired browser extension.",
-    ],
+    summary: `Could not connect to ${targetOrigin}${rawMessage ? ` (${rawMessage})` : ""}.`,
+    actions: isLoopback
+      ? [
+          `Make sure the local service at ${targetOrigin} is running.`,
+          "Check that the port number matches your running OCR worker or local AI app.",
+        ]
+      : [
+          `Check that ${targetOrigin} is reachable and your API URL and key are correct.`,
+          "Make sure your API provider supports OpenAI-compatible chat completions.",
+        ],
   };
 }
 

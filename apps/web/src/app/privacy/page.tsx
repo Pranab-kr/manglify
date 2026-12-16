@@ -81,6 +81,9 @@ export default function PrivacyPage() {
                 <td className="px-3 py-2">
                   Ordered dialogue, matching glossary entries, instructions, and bounded prior-page
                   text context (&lt;= 3 prior pages) to your approved OpenAI-compatible endpoint.
+                  Direct browser fetch runs first; on local loopback sessions, if a provider omits
+                  CORS headers, requests fall back through the stateless same-origin{" "}
+                  <code>/api/ai-relay</code> route (zero logs, zero key storage, SSRF-protected).
                 </td>
                 <td className="px-3 py-2">
                   Remote AI providers follow their own retention and training policies; Manglify

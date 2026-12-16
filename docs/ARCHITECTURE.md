@@ -31,7 +31,7 @@ flowchart LR
 | `services/ai-worker/app/` | FastAPI, Pydantic, bounded image decoding, detection, bubble segmentation, OCR and optional inpainting |
 | `apps/demo/` | Local browser harness for proving integration before either product UI |
 | `apps/extension/` | WXT, React, TypeScript and Tailwind. Background owns network access and secrets. Content script measures pages and applies overlays. |
-| `apps/web/` | Next.js App Router, React and Tailwind. Local file handling and translation run in browser components. |
+| `apps/web/` | Next.js App Router, React and Tailwind. Local file handling and translation run in browser components, with a stateless loopback-only `/api/ai-relay` CORS fallback restricted to OpenAI-compatible `/chat/completions` and `/models` endpoints when direct browser fetch is blocked by missing upstream CORS headers. |
 | `scripts/benchmark/` | Repeatable quality, memory and timing reports for each model and device |
 
 ## Mode A — default OCR and text translation

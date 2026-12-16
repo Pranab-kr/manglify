@@ -17,6 +17,13 @@ export function AppHeader() {
   const pathname = usePathname();
   const { archiveName, pages, settings, isTranslating } = useWebWorkspace();
 
+  const networkLabel =
+    settings.network === "local-only"
+      ? "Local only"
+      : settings.network === "paired"
+        ? "Paired"
+        : "Online";
+
   return (
     <header className="sticky top-0 z-30 border-b border-slate-800 bg-slate-950/95 backdrop-blur">
       <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-2.5">
@@ -29,13 +36,13 @@ export function AppHeader() {
             <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-sky-500/20 text-xs font-extrabold text-sky-300 ring-1 ring-sky-500/40">
               M
             </span>
-            <span>Manglify Web</span>
+            <span>Manglify</span>
           </Link>
           <span
             data-testid="header-network-badge"
             className="rounded-full border border-slate-700 bg-slate-900 px-2 py-0.5 text-[11px] font-medium text-slate-300"
           >
-            {settings.network}
+            {networkLabel}
           </span>
           {pages.length > 0 && (
             <span
@@ -47,7 +54,7 @@ export function AppHeader() {
           )}
           {isTranslating && (
             <span className="rounded bg-amber-500/20 px-2 py-0.5 text-[11px] font-semibold text-amber-200">
-              Working…
+              Translating…
             </span>
           )}
         </div>
