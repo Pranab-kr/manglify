@@ -2,11 +2,18 @@ import {
   isLoopbackHostname,
   ProviderPolicyError,
   type ProviderRoute,
+  type RouterTranslationResult,
   type TranslationSettings,
   translateWithRouter,
   verifyProviderPolicy,
 } from "../ai/index.js";
-import type { FetchLike, NetworkMode, ProviderClientContext, ProviderConfig } from "../ai/types.js";
+import type {
+  FetchLike,
+  NetworkMode,
+  ProviderClientContext,
+  ProviderConfig,
+  ProviderErrorCategory,
+} from "../ai/types.js";
 import {
   buildOcrKey,
   buildTranslationKey,
@@ -104,6 +111,14 @@ export interface PageSourceInput {
   getCurrentState?: (() => PageRuntimeStateSnapshot) | undefined;
 }
 
+export type TranslateRequestDispatcher = (
+  request: TranslatePageRequest,
+  translation: TranslationSettings,
+  providers: ReadonlyMap<string, ProviderConfig> | Readonly<Record<string, ProviderConfig>>,
+  context: ProviderClientContext,
+  signal?: AbortSignal,
+) => Promise<RouterTranslationResult>;
+
 export interface PagePipelineSettings {
   profileId: string;
   ocrWorker: OcrWorkerConfig;
@@ -112,6 +127,7 @@ export interface PagePipelineSettings {
   providerContext: ProviderClientContext;
   cache?: CacheStoreAdapter | undefined;
   fetchImpl?: FetchLike | undefined;
+  translateRequestDispatcher?: TranslateRequestDispatcher | undefined;
   onProgress?: ((progress: PageJobProgress) => void) | undefined;
   onlyRegionIds?: readonly string[] | undefined;
   previousRegions?: readonly PageRegionResult[] | undefined;
@@ -1023,6 +1039,9 @@ export async function translateSource(
   }
 
   let translationFromCache = false;
+  let lastDiagErrorCategory: ProviderErrorCategory | undefined;
+  let lastDiagHttpStatus: number | undefined;
+  let lastDiagRetryAfterMs: number | undefined;
   const cachedTranslation = settings.bypassTranslationCache
     ? null
     : await settings.cache?.getTranslation(settings.profileId, translationKey);
@@ -1070,7 +1089,8 @@ export async function translateSource(
 
     const translateStartedAt = performance.now();
     try {
-      const routerRes = await translateWithRouter(
+      const dispatchTranslate = settings.translateRequestDispatcher ?? translateWithRouter;
+      const routerRes = await dispatchTranslate(
         translateRequest,
         settings.translation,
         settings.providers,
@@ -1084,6 +1104,9 @@ export async function translateSource(
         retries += Math.max(0, diag.totalAttempts - 1);
         inputTokens += diag.usage.promptTokens ?? 0;
         outputTokens += diag.usage.completionTokens ?? 0;
+        if (diag.errorCategory) lastDiagErrorCategory = diag.errorCategory;
+        if (diag.httpStatus !== undefined) lastDiagHttpStatus = diag.httpStatus;
+        if (diag.retryAfterMs !== undefined) lastDiagRetryAfterMs = diag.retryAfterMs;
       }
 
       if (isAbortError(null, signal)) {
@@ -1241,14 +1264,69 @@ export async function translateSource(
   let pageTranslationError: { stage: "translation"; code: string; message: string } | undefined;
   if (allFailed) {
     const firstFailed = regions.find((r) => r.status === "failed");
-    const code = firstFailed?.failureCode ?? "translation_failed";
-    const message =
-      code === "refused"
-        ? "The AI provider declined to translate this page. Original artwork preserved."
-        : code === "unavailable"
-          ? "The AI provider timed out, rate-limited, or rejected the request. Check Settings or try again."
+    const retrySec =
+      lastDiagRetryAfterMs !== undefined && lastDiagRetryAfterMs > 0
+        ? Math.max(1, Math.ceil(lastDiagRetryAfterMs / 1000))
+        : 0;
+    if (lastDiagErrorCategory === "auth") {
+      pageTranslationError = {
+        stage: "translation",
+        code: "auth",
+        message: `AI provider rejected your API key or account${lastDiagHttpStatus ? ` (HTTP ${lastDiagHttpStatus})` : ""}. Check your API key in Settings.`,
+      };
+    } else if (lastDiagErrorCategory === "rate_limit") {
+      pageTranslationError = {
+        stage: "translation",
+        code: "rate_limit",
+        message:
+          retrySec > 0
+            ? `AI provider rate limited — pausing for ~${retrySec}s before retrying.`
+            : "AI provider rate limit reached. Wait a moment and try again.",
+      };
+    } else if (lastDiagErrorCategory === "timeout") {
+      pageTranslationError = {
+        stage: "translation",
+        code: "timeout",
+        message: "AI provider timed out before responding. Try again or pick a faster model.",
+      };
+    } else if (lastDiagErrorCategory === "network") {
+      pageTranslationError = {
+        stage: "translation",
+        code: "network",
+        message: "Could not reach the AI provider. Check your internet connection or API URL.",
+      };
+    } else if (lastDiagErrorCategory === "refused" || firstFailed?.failureCode === "refused") {
+      pageTranslationError = {
+        stage: "translation",
+        code: "refused",
+        message: "The AI provider declined to translate this page. Original artwork preserved.",
+      };
+    } else if (lastDiagHttpStatus === 404) {
+      pageTranslationError = {
+        stage: "translation",
+        code: "model_not_found",
+        message: "AI model was not found (HTTP 404). Check the model name in Settings.",
+      };
+    } else if (lastDiagErrorCategory === "permission") {
+      pageTranslationError = {
+        stage: "translation",
+        code: "invalid_request",
+        message: `AI provider rejected the request${lastDiagHttpStatus ? ` (HTTP ${lastDiagHttpStatus})` : ""}. Check model and URL in Settings.`,
+      };
+    } else if (lastDiagHttpStatus !== undefined && lastDiagHttpStatus >= 500) {
+      pageTranslationError = {
+        stage: "translation",
+        code: "unavailable",
+        message: `AI provider returned a temporary server error (HTTP ${lastDiagHttpStatus}). Original artwork preserved.`,
+      };
+    } else {
+      const code = firstFailed?.failureCode ?? "translation_failed";
+      const message =
+        code === "unavailable"
+          ? "The AI provider was temporarily unavailable. Check Settings or try again."
           : "The AI provider returned an unexpected response for this page. Click Retry Failed to try again.";
-    pageTranslationError = { stage: "translation", code, message };
+      pageTranslationError = { stage: "translation", code, message };
+    }
   }
 
   const prog = emitProgress({

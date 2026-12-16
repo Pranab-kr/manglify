@@ -30,9 +30,9 @@ Keep credentials in the trusted background, enforce existing permissions, and te
 
 ### 2. Provider batching and recovery
 
-- [ ] In `apps/extension/tests/jobs.test.ts`, require two compatible panels with identical local bubble IDs to share a request and receive distinct results. Simulate 429 with Retry-After, 503 and denied credentials. Run `pnpm --filter @manglify/extension test` and confirm missing batching.
-- [ ] Add a dispatch hook in `packages/shared/src/pipeline/page.ts` and coordinate requests in `apps/extension/src/jobs.ts`. Group by session, provider settings, language and glossary, namespace IDs, respect token budgets and split replies by panel. Overlap scanning with translation. Share provider cooldowns, bound retries and distinguish permanent failures in `packages/shared/src/ai/client.ts`.
-- [ ] Rerun tests, check request counts and commit.
+- [x] In `apps/extension/tests/jobs.test.ts`, require two compatible panels with identical local bubble IDs to share a request and receive distinct results. Simulate 429 with Retry-After, 503 and denied credentials. Run `pnpm --filter @manglify/extension test` and confirm missing batching.
+- [x] Add a dispatch hook in `packages/shared/src/pipeline/page.ts` and coordinate requests in `apps/extension/src/jobs.ts`. Group by session, provider settings, language and glossary, namespace IDs, respect token budgets and split replies by panel. Overlap scanning with translation. Share provider cooldowns, bound retries and distinguish permanent failures in `packages/shared/src/ai/client.ts`.
+- [x] Rerun tests, check request counts and commit.
 
 ### 3. Chrome on-device translation
 

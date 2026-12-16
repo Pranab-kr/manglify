@@ -946,4 +946,350 @@ describe("Extension job lifecycle, restart recovery, and paired PC routing", () 
     expect(htmlRes.status).toBe("blocked");
     expect(ocrCalls).toBe(1);
   });
+
+  it("batches compatible concurrent panels with identical local bubble IDs into one AI request and splits replies accurately", async () => {
+    let ocrCalls = 0;
+    let llmCalls = 0;
+    const seenLlmBodies: Array<{ lines?: Array<{ id: string; text: string }> }> = [];
+
+    const mockFetch = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      if (url.includes("/api/v1/ocr")) {
+        ocrCalls += 1;
+        const callIndex = ocrCalls;
+        // Both panels intentionally return identical worker bubble id "b1"
+        return new Response(
+          JSON.stringify({
+            version: 1,
+            width: 800,
+            height: 1200,
+            pipelineVersion: "2.2.0",
+            detectedLanguage: "ja",
+            bubbles: [
+              {
+                id: "b1",
+                textBox: { x: 0.2, y: 0.2, width: 0.3, height: 0.2 },
+                innerBox: { x: 0.2, y: 0.2, width: 0.3, height: 0.2 },
+                kind: "speech",
+                vertical: true,
+                sourceText: callIndex === 1 ? "おはよう" : "おやすみ",
+                confidence: 0.96,
+                fillHex: "#FFFFFF",
+              },
+            ],
+            patches: [],
+            timingMs: 8,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      llmCalls += 1;
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        messages?: Array<{ role: string; content: string }>;
+      };
+      const userMsg = body.messages?.find((m) => m.role === "user")?.content ?? "";
+      const payloadMatch = /\{[\s\S]*"lines"[\s\S]*\}/.exec(userMsg);
+      const parsedPayload = payloadMatch
+        ? (JSON.parse(payloadMatch[0]) as { lines?: Array<{ id: string; text: string }> })
+        : {};
+      seenLlmBodies.push(parsedPayload);
+
+      const translatedLines = (parsedPayload.lines ?? []).map((line) => ({
+        id: line.id,
+        text: line.text === "おはよう" ? "Good morning" : "Good night",
+      }));
+
+      return new Response(
+        JSON.stringify({
+          id: `chat-batch-${llmCalls}`,
+          model: "qwen2.5:7b",
+          choices: [
+            {
+              index: 0,
+              message: {
+                role: "assistant",
+                content: JSON.stringify({ lines: translatedLines }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+
+    await registry.setWorkerConfig({
+      baseUrl: "http://127.0.0.1:8000",
+      route: "loopback",
+      pipelineVersion: "2.2.0",
+      options: { sourceLang: "ja", readingDirection: "vertical-strip", cleaning: "solid" },
+      consentGranted: true,
+    });
+    await registry.setProviderConfig({
+      id: "ollama",
+      revision: 1,
+      baseUrl: "http://127.0.0.1:11434/v1",
+      model: "qwen2.5:7b",
+      route: "loopback",
+      mode: "text",
+      jsonMode: "auto",
+      timeoutMs: 10_000,
+      maxConcurrency: 2,
+    });
+    await registry.setProviderConsent("ollama", { allowVision: false, revoked: false });
+    await registry.updateTranslationSettings({ primaryProviderId: "ollama" });
+
+    const orchestrator = new BackgroundOrchestrator({
+      browserApi,
+      registry,
+      cacheStore,
+      fetchImpl: mockFetch,
+    });
+    await orchestrator.init();
+    const session = await orchestrator.activateTab(1, {
+      origin: "https://manga.example",
+      activatedBy: "action",
+    });
+
+    const [res1, res2] = await Promise.all([
+      orchestrator.startTranslationJob({
+        tabId: 1,
+        frameId: 0,
+        generation: session.generation,
+        scope: "chapter",
+        imageId: "panel-1",
+        localPixels: {
+          bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 1, 1, 1]),
+          mimeType: "image/png",
+          width: 800,
+          height: 1200,
+        },
+      }),
+      orchestrator.startTranslationJob({
+        tabId: 1,
+        frameId: 0,
+        generation: session.generation,
+        scope: "chapter",
+        imageId: "panel-2",
+        localPixels: {
+          bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 2, 2, 2, 2]),
+          mimeType: "image/png",
+          width: 800,
+          height: 1200,
+        },
+      }),
+    ]);
+
+    expect(ocrCalls).toBe(2);
+    expect(llmCalls).toBe(1);
+    expect(seenLlmBodies[0]?.lines).toHaveLength(2);
+    expect(res1.status).toBe("completed");
+    expect(res2.status).toBe("completed");
+    if (res1.status === "completed" && res2.status === "completed") {
+      expect(res1.regions[0]?.id).toBe("panel-1::b1");
+      expect(res1.regions[0]?.translatedText).toBe("Good morning");
+      expect(res2.regions[0]?.id).toBe("panel-2::b1");
+      expect(res2.regions[0]?.translatedText).toBe("Good night");
+    }
+  });
+
+  it("handles 503 recovery, 429 Retry-After shared cooldown pausing subsequent batches, and 401 permanent auth failure without retrying", async () => {
+    let scenario: "503-then-ok" | "429-long" | "401-auth" = "503-then-ok";
+    let llmCalls = 0;
+    let fakeNow = 1_700_000_000_000;
+
+    const mockFetch = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      if (url.includes("/api/v1/ocr")) {
+        return new Response(
+          JSON.stringify({
+            version: 1,
+            width: 800,
+            height: 1200,
+            pipelineVersion: "2.2.0",
+            detectedLanguage: "ja",
+            bubbles: [
+              {
+                id: "b1",
+                textBox: { x: 0.2, y: 0.2, width: 0.3, height: 0.2 },
+                innerBox: { x: 0.2, y: 0.2, width: 0.3, height: 0.2 },
+                kind: "speech",
+                vertical: true,
+                sourceText: "テスト",
+                confidence: 0.95,
+                fillHex: "#FFFFFF",
+              },
+            ],
+            patches: [],
+            timingMs: 5,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      llmCalls += 1;
+      if (scenario === "503-then-ok") {
+        if (llmCalls === 1) {
+          return new Response(JSON.stringify({ error: { message: "overloaded" } }), {
+            status: 503,
+            headers: { "content-type": "application/json", "retry-after": "0" },
+          });
+        }
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          messages?: Array<{ role: string; content: string }>;
+        };
+        const userMsg = body.messages?.find((m) => m.role === "user")?.content ?? "";
+        const match = /"id":"([^"]+)"/.exec(userMsg);
+        return new Response(
+          JSON.stringify({
+            id: "chat-503-ok",
+            model: "qwen2.5:7b",
+            choices: [
+              {
+                index: 0,
+                message: {
+                  role: "assistant",
+                  content: JSON.stringify({
+                    lines: [{ id: match?.[1] ?? "p1::b1", text: "Recovered after 503" }],
+                  }),
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      if (scenario === "429-long") {
+        return new Response(JSON.stringify({ error: { message: "rate limited" } }), {
+          status: 429,
+          headers: { "content-type": "application/json", "retry-after": "120" },
+        });
+      }
+
+      return new Response(JSON.stringify({ error: { message: "invalid api key" } }), {
+        status: 401,
+        headers: { "content-type": "application/json" },
+      });
+    });
+
+    await registry.setWorkerConfig({
+      baseUrl: "http://127.0.0.1:8000",
+      route: "loopback",
+      pipelineVersion: "2.2.0",
+      options: { sourceLang: "ja", readingDirection: "rtl", cleaning: "solid" },
+      consentGranted: true,
+    });
+    await registry.setProviderConfig({
+      id: "ollama",
+      revision: 1,
+      baseUrl: "http://127.0.0.1:11434/v1",
+      model: "qwen2.5:7b",
+      route: "loopback",
+      mode: "text",
+      jsonMode: "auto",
+      timeoutMs: 10_000,
+      maxConcurrency: 1,
+    });
+    await registry.setProviderConsent("ollama", { allowVision: false, revoked: false });
+    await registry.updateTranslationSettings({ primaryProviderId: "ollama" });
+
+    const orchestrator = new BackgroundOrchestrator({
+      browserApi,
+      registry,
+      cacheStore,
+      fetchImpl: mockFetch,
+      now: () => fakeNow,
+    });
+    await orchestrator.init();
+    const session = await orchestrator.activateTab(1, {
+      origin: "https://manga.example",
+      activatedBy: "action",
+    });
+
+    // 1. Transient 503 recovers cleanly
+    const res503 = await orchestrator.startTranslationJob({
+      tabId: 1,
+      frameId: 0,
+      generation: session.generation,
+      scope: "page",
+      imageId: "p-503",
+      localPixels: {
+        bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 10, 10, 10, 10]),
+        mimeType: "image/png",
+        width: 800,
+        height: 1200,
+      },
+    });
+    expect(res503.status).toBe("completed");
+    if (res503.status === "completed") {
+      expect(res503.regions[0]?.translatedText).toBe("Recovered after 503");
+    }
+    expect(llmCalls).toBe(2);
+
+    // 2. Long 429 Retry-After: 120 records shared provider cooldown and pauses subsequent batch with 0 extra calls!
+    scenario = "429-long";
+    llmCalls = 0;
+    const res429a = await orchestrator.startTranslationJob({
+      tabId: 1,
+      frameId: 0,
+      generation: session.generation,
+      scope: "page",
+      imageId: "p-429-a",
+      localPixels: {
+        bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 11, 11, 11, 11]),
+        mimeType: "image/png",
+        width: 800,
+        height: 1200,
+      },
+    });
+    expect(res429a.status).toBe("failed");
+    if (res429a.status === "failed") {
+      expect(res429a.error?.code).toBe("rate_limit");
+    }
+    expect(llmCalls).toBe(1);
+
+    // Immediate next batch during 120s cooldown makes ZERO outbound calls!
+    const res429b = await orchestrator.startTranslationJob({
+      tabId: 1,
+      frameId: 0,
+      generation: session.generation,
+      scope: "page",
+      imageId: "p-429-b",
+      localPixels: {
+        bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 12, 12, 12, 12]),
+        mimeType: "image/png",
+        width: 800,
+        height: 1200,
+      },
+    });
+    expect(res429b.status).toBe("failed");
+    if (res429b.status === "failed") {
+      expect(res429b.error?.code).toBe("rate_limit");
+    }
+    expect(llmCalls).toBe(1);
+
+    // 3. Advance past cooldown, simulate permanent 401 -> zero retries & distinct "auth" code
+    fakeNow += 130_000;
+    scenario = "401-auth";
+    llmCalls = 0;
+    const res401 = await orchestrator.startTranslationJob({
+      tabId: 1,
+      frameId: 0,
+      generation: session.generation,
+      scope: "page",
+      imageId: "p-401",
+      localPixels: {
+        bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 13, 13, 13, 13]),
+        mimeType: "image/png",
+        width: 800,
+        height: 1200,
+      },
+    });
+    expect(res401.status).toBe("failed");
+    if (res401.status === "failed") {
+      expect(res401.error?.code).toBe("auth");
+    }
+    expect(llmCalls).toBe(1);
+  });
 });

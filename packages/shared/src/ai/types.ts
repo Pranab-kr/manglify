@@ -86,6 +86,12 @@ export interface VisionImageInput {
   base64: string;
 }
 
+export interface ProviderCooldownTracker {
+  getCooldownUntil(origin: string): number;
+  setCooldownUntil(origin: string, untilMs: number): void;
+  clear(origin?: string): void;
+}
+
 export interface ProviderClientContext {
   network: NetworkMode;
   consents: ReadonlyMap<string, ConsentGrant> | readonly ConsentGrant[];
@@ -93,6 +99,7 @@ export interface ProviderClientContext {
   fetchImpl?: FetchLike | undefined;
   now?: (() => number) | undefined;
   sleep?: ((ms: number, signal?: AbortSignal) => Promise<void>) | undefined;
+  cooldownTracker?: ProviderCooldownTracker | undefined;
   prompt?: string | undefined;
   promptVersion?: string | undefined;
   visionImage?: VisionImageInput | undefined;
@@ -174,6 +181,9 @@ export interface TranslationDiagnostics {
   totalAttempts: number;
   batchCount: number;
   errorCategory?: ProviderErrorCategory | undefined;
+  httpStatus?: number | undefined;
+  retryAfterMs?: number | undefined;
+  permanentFailure?: boolean | undefined;
   unknownIds: string[];
   duplicateIds: string[];
   emptyLineIds: string[];

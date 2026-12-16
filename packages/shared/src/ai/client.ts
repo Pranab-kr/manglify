@@ -23,6 +23,7 @@ import type {
   ProviderCapabilities,
   ProviderClientContext,
   ProviderConfig,
+  ProviderCooldownTracker,
   ProviderErrorCategory,
   SyntheticConnectionPreview,
   TestConnectionOptions,
@@ -33,6 +34,29 @@ import type {
 
 const MAX_ATTEMPTS_PER_BATCH = 4;
 const MAX_TRANSIENT_RETRIES = 2;
+const MAX_INLINE_COOLDOWN_WAIT_MS = 10_000;
+
+export function createProviderCooldownTracker(): ProviderCooldownTracker {
+  const untilByOrigin = new Map<string, number>();
+  return {
+    getCooldownUntil(origin: string): number {
+      return untilByOrigin.get(origin) ?? 0;
+    },
+    setCooldownUntil(origin: string, untilMs: number): void {
+      const prev = untilByOrigin.get(origin) ?? 0;
+      if (untilMs > prev) {
+        untilByOrigin.set(origin, untilMs);
+      }
+    },
+    clear(origin?: string): void {
+      if (origin === undefined) {
+        untilByOrigin.clear();
+      } else {
+        untilByOrigin.delete(origin);
+      }
+    },
+  };
+}
 
 const SYNTHETIC_1X1_PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
@@ -491,6 +515,9 @@ export async function translatePageWithDiagnostics(
   let truncatedResponses = 0;
   let requiresGeometryReview = false;
   let lastErrorCategory: ProviderErrorCategory | undefined;
+  let lastHttpStatus: number | undefined;
+  let lastRetryAfterMs: number | undefined;
+  let permanentFailure = false;
   let promptTokensSum = 0;
   let completionTokensSum = 0;
   let totalTokensSum = 0;
@@ -518,6 +545,29 @@ export async function translatePageWithDiagnostics(
 
         // Re-verify authorization and consent before every outbound attempt
         const auth = await authorizeProviderRequest(provider, context, operation, signal);
+
+        // Enforce shared per-provider cooldown before sending another outbound request
+        const activeCooldownUntil =
+          context.cooldownTracker?.getCooldownUntil(auth.urls.origin) ?? 0;
+        const cooldownRemainingMs = activeCooldownUntil - nowFn();
+        if (cooldownRemainingMs > 0) {
+          const remainingBudgetBeforeWait = Math.max(0, jobDeadlineMs - nowFn());
+          if (
+            cooldownRemainingMs <= MAX_INLINE_COOLDOWN_WAIT_MS &&
+            cooldownRemainingMs < remainingBudgetBeforeWait
+          ) {
+            await sleepFn(cooldownRemainingMs, signal);
+          } else {
+            lastErrorCategory = "rate_limit";
+            lastHttpStatus = 429;
+            lastRetryAfterMs = cooldownRemainingMs;
+            for (const line of pendingLines) {
+              failureMap.set(line.id, "unavailable");
+            }
+            pendingLines = [];
+            break;
+          }
+        }
 
         const remainingBudgetMs = Math.max(1, jobDeadlineMs - nowFn());
         const attemptTimeoutMs = Math.min(provider.timeoutMs, remainingBudgetMs);
@@ -596,6 +646,8 @@ export async function translatePageWithDiagnostics(
 
         if (response.status === 401 || response.status === 403) {
           lastErrorCategory = "auth";
+          lastHttpStatus = response.status;
+          permanentFailure = true;
           for (const line of pendingLines) {
             failureMap.set(line.id, "unavailable");
           }
@@ -632,14 +684,22 @@ export async function translatePageWithDiagnostics(
         }
 
         if (response.status === 429 || response.status >= 500) {
+          const delayMs = parseRetryAfterMs(response, nowFn(), transientRetries);
+          lastHttpStatus = response.status;
           lastErrorCategory = response.status === 429 ? "rate_limit" : "unavailable";
-          if (transientRetries < MAX_TRANSIENT_RETRIES && attempts < MAX_ATTEMPTS_PER_BATCH) {
-            const delayMs = parseRetryAfterMs(response, nowFn(), transientRetries);
-            if (nowFn() + delayMs <= jobDeadlineMs) {
-              transientRetries += 1;
-              await sleepFn(delayMs, signal);
-              continue;
-            }
+          if (response.status === 429) {
+            lastRetryAfterMs = delayMs;
+            context.cooldownTracker?.setCooldownUntil(auth.urls.origin, nowFn() + delayMs);
+          }
+          if (
+            transientRetries < MAX_TRANSIENT_RETRIES &&
+            attempts < MAX_ATTEMPTS_PER_BATCH &&
+            delayMs <= MAX_INLINE_COOLDOWN_WAIT_MS &&
+            nowFn() + delayMs <= jobDeadlineMs
+          ) {
+            transientRetries += 1;
+            await sleepFn(delayMs, signal);
+            continue;
           }
           for (const line of pendingLines) {
             failureMap.set(line.id, "unavailable");
@@ -649,7 +709,9 @@ export async function translatePageWithDiagnostics(
         }
 
         if (!response.ok) {
-          lastErrorCategory = "unavailable";
+          lastHttpStatus = response.status;
+          lastErrorCategory = response.status === 404 ? "unavailable" : "permission";
+          permanentFailure = response.status >= 400 && response.status < 500;
           for (const line of pendingLines) {
             failureMap.set(line.id, "unavailable");
           }
@@ -820,6 +882,9 @@ export async function translatePageWithDiagnostics(
       totalAttempts,
       batchCount: batches.length,
       ...(lastErrorCategory !== undefined ? { errorCategory: lastErrorCategory } : {}),
+      ...(lastHttpStatus !== undefined ? { httpStatus: lastHttpStatus } : {}),
+      ...(lastRetryAfterMs !== undefined ? { retryAfterMs: lastRetryAfterMs } : {}),
+      ...(permanentFailure ? { permanentFailure: true } : {}),
       unknownIds,
       duplicateIds,
       emptyLineIds,

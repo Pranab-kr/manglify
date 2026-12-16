@@ -1,4 +1,5 @@
 import {
+  createProviderCooldownTracker,
   type FetchLike,
   fetchModels,
   type ProviderClientContext,
@@ -31,6 +32,7 @@ import {
   retryRegion,
   translateSource,
 } from "@manglify/shared/pipeline";
+import { CrossPanelTranslationBatcher } from "./batcher.js";
 import {
   base64ToBytes,
   bytesToBase64,
@@ -163,6 +165,8 @@ export class BackgroundOrchestrator {
   private readonly transientSourcePixels = new Map<string, LocalPixelPayload>();
   private readonly activeEdits = new Map<string, Map<string, RegionEditState>>();
   private readonly contextManager = new ChapterContextManager();
+  private readonly cooldownTracker = createProviderCooldownTracker();
+  private readonly translationBatcher = new CrossPanelTranslationBatcher();
   private persistedJobs: SanitizedJobMetadata[] = [];
   private jobCounter = 1;
   private captureCounter = 1;
@@ -342,9 +346,11 @@ export class BackgroundOrchestrator {
     reason = "Cancelled by user",
   ): Promise<number> {
     let cancelled = 0;
+    const cancelledSessions = new Set<string>();
     for (const [jobId, flight] of this.inFlightJobs.entries()) {
       if (flight.tabId !== tabId) continue;
       if (frameId !== undefined && flight.frameId !== frameId) continue;
+      cancelledSessions.add(`${flight.tabId}:${flight.frameId}:${flight.generation}`);
       flight.controller.abort(new Error(reason));
       this.inFlightJobs.delete(jobId);
       cancelled += 1;
@@ -359,6 +365,9 @@ export class BackgroundOrchestrator {
           errorMessage: reason,
         });
       }
+    }
+    for (const sess of cancelledSessions) {
+      this.translationBatcher.cancelSession(sess);
     }
     return cancelled;
   }
@@ -566,6 +575,7 @@ export class BackgroundOrchestrator {
         this.registry.resolveProviderCredential(req.providerId, req.origin),
       fetchImpl: routingFetch,
       now: this.now,
+      cooldownTracker: this.cooldownTracker,
       prompt: translationSettings.prompt,
       promptVersion: translationSettings.promptVersion,
       signal,
@@ -922,6 +932,23 @@ export class BackgroundOrchestrator {
       },
     };
 
+    const batchSessionKey = `${params.tabId}:${params.frameId}:${params.generation}`;
+    let activeForSession = 0;
+    for (const flight of this.inFlightJobs.values()) {
+      if (
+        flight.tabId === params.tabId &&
+        flight.frameId === params.frameId &&
+        flight.generation === params.generation
+      ) {
+        activeForSession += 1;
+      }
+    }
+    const batchCoalesceMs =
+      (params.scope === "chapter" && ((regImages?.size ?? 0) >= 2 || activeForSession > 1)) ||
+      activeForSession > 1
+        ? 80
+        : 0;
+
     const pipelineSettings: PagePipelineSettings = {
       profileId: EXTENSION_PROFILE_ID,
       ocrWorker: {
@@ -938,6 +965,15 @@ export class BackgroundOrchestrator {
       providerContext: context,
       cache: this.cacheStore,
       fetchImpl: routingFetch,
+      translateRequestDispatcher: (req, tr, provs, ctx, sig) =>
+        this.translationBatcher.dispatch(
+          req,
+          tr,
+          provs,
+          ctx,
+          { sessionKey: batchSessionKey, coalesceMs: batchCoalesceMs },
+          sig,
+        ),
       ...(params.onlyRegionIds ? { onlyRegionIds: params.onlyRegionIds } : {}),
       ...(params.previousResult ? { previousRegions: params.previousResult.regions } : {}),
       ...(params.bypassTranslationCache !== undefined

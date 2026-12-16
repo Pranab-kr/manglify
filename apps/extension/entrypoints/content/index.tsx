@@ -139,6 +139,9 @@ export default defineContentScript({
       "provider_blocked",
       "unauthorized",
       "auth",
+      "rate_limit",
+      "model_not_found",
+      "invalid_request",
       "policy_denied",
       "consent_required",
       "tab_not_activated",
@@ -367,7 +370,9 @@ export default defineContentScript({
         failedSourceIds.delete(target.id);
         return "completed";
       } finally {
-        inFlightSourceIds.delete(target.id);
+        if (options.token === runToken) {
+          inFlightSourceIds.delete(target.id);
+        }
         if (!destroyed && !contextInvalidated) {
           render();
         }
@@ -452,6 +457,7 @@ export default defineContentScript({
       chapterCancelled = false;
       chapterPausedMessage = undefined;
       const token = ++runToken;
+      inFlightSourceIds.clear();
 
       if (scope === "chapter" || scope === "page") {
         autoScrollTranslate = true;
