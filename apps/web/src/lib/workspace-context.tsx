@@ -149,6 +149,8 @@ interface WebWorkspaceContextValue {
   // Translation & worker actions
   translateScope: (scope: "page" | "region" | "chapter") => Promise<void>;
   retrySingleRegion: (pageIndex: number, regionId: string, bypassCache?: boolean) => Promise<void>;
+  retryFailedRegions: (pageIndex: number) => Promise<void>;
+  rescanPage: (pageIndex: number) => Promise<void>;
   cancelTranslation: () => void;
   regenerateExpiredPatches: (
     pageIndex: number,
@@ -484,9 +486,18 @@ export function WebWorkspaceProvider({ children }: { children: React.ReactNode }
   const setViewMode = useCallback(
     (mode: ReaderViewMode) => {
       setViewModeState(mode);
+      if (mode === "vertical-strip") {
+        const mgr = settingsMgrRef.current;
+        if (mgr && mgr.getState().worker.options.readingDirection !== "vertical-strip") {
+          mgr.updateWorkerConfig({
+            options: { ...mgr.getState().worker.options, readingDirection: "vertical-strip" },
+          });
+          void persistSettings();
+        }
+      }
       updateWindowFocus(activePageIndex, mode);
     },
-    [activePageIndex, updateWindowFocus],
+    [activePageIndex, persistSettings, updateWindowFocus],
   );
 
   const closeChapter = useCallback(() => {
@@ -527,6 +538,15 @@ export function WebWorkspaceProvider({ children }: { children: React.ReactNode }
         const intake = await readLocalArchiveOrFiles(files, { generation: nextGen });
         pageWindowRef.current?.dispose();
 
+        const firstEntry = intake.entries[0];
+        const looksTallStrip =
+          firstEntry !== undefined && firstEntry.height / Math.max(1, firstEntry.width) >= 1.75;
+        if (looksTallStrip && mgr.getState().worker.options.readingDirection !== "vertical-strip") {
+          mgr.updateWorkerConfig({
+            options: { ...mgr.getState().worker.options, readingDirection: "vertical-strip" },
+          });
+          await persistSettings();
+        }
         const currentDir = mgr.getState().worker.options.readingDirection;
         const restoredPages: WebPageState[] = [];
         for (const entry of intake.entries) {
@@ -594,7 +614,7 @@ export function WebWorkspaceProvider({ children }: { children: React.ReactNode }
         return false;
       }
     },
-    [historyEnabled, refreshStats, syncPages, syncUndoCounts, viewMode],
+    [historyEnabled, persistSettings, refreshStats, syncPages, syncUndoCounts, viewMode],
   );
 
   const pushUndoSnapshot = useCallback(() => {
@@ -1070,6 +1090,174 @@ export function WebWorkspaceProvider({ children }: { children: React.ReactNode }
         setLastCacheBadge(
           `OCR ${jobResult.ocrFromCache ? "HIT" : "miss"} · TR ${jobResult.translationFromCache ? "HIT" : "miss"}`,
         );
+        await refreshStats();
+      } finally {
+        if (activeJobControllerRef.current === controller) {
+          activeJobControllerRef.current = null;
+          setIsTranslating(false);
+        }
+      }
+    },
+    [activeGlossary, buildPipelineDeps, refreshStats, syncPages],
+  );
+
+  const retryFailedRegions = useCallback(
+    async (pageIndex: number): Promise<void> => {
+      const db = dbRef.current;
+      const mgr = settingsMgrRef.current;
+      const activePage = pagesRef.current[pageIndex];
+      if (!db || !mgr || !activePage) return;
+
+      const failedIds = activePage.regions
+        .filter((r) => !r.isAdded && (r.status === "failed" || r.status === "untranslated"))
+        .map((r) => r.id);
+      if (failedIds.length === 0) return;
+
+      activeJobControllerRef.current?.abort();
+      const controller = new AbortController();
+      activeJobControllerRef.current = controller;
+      setIsTranslating(true);
+      setLastError(null);
+
+      try {
+        const deps = buildPipelineDeps();
+        const sharedGlossary = toSharedSeriesGlossary(activeGlossary);
+        const primaryBudget =
+          mgr.getState().providers[deps.translation.primaryProviderId]?.maxInputTokens;
+
+        const { jobResult, nextRegions } = await runWebPageTranslation({
+          page: activePage,
+          getLivePage: () => pagesRef.current[pageIndex],
+          glossary: sharedGlossary,
+          contextWindow: buildPageContextWindow(pagesRef.current, pageIndex, 3, primaryBudget),
+          pipelineSettings: deps,
+          db,
+          onlyRegionIds: failedIds,
+          bypassTranslationCache: true,
+          signal: controller.signal,
+          onProgress: (prog) => setProgress(prog),
+        });
+
+        if (jobResult.stale || jobResult.status === "cancelled") {
+          return;
+        }
+        if (jobResult.status === "failed" && jobResult.error) {
+          setLastError({ code: jobResult.error.code, message: jobResult.error.message });
+        }
+
+        const live = pagesRef.current[pageIndex];
+        if (!live || live.generation !== activePage.generation) return;
+
+        const currentDir = mgr.getState().worker.options.readingDirection;
+        const reconciled = mergePageRegionsWithEdits({
+          sourceId: live.entry.sourceId,
+          generation: live.generation,
+          baseRegions: nextRegions.filter((r) => !r.isAdded),
+          editsById: live.editsById,
+          addedRegions: live.addedRegions,
+          removedRegionIds: live.removedRegionIds,
+          readingDirection: live.directionOverride ?? currentDir,
+          explicitOrder: live.explicitOrder,
+          directionOverride: live.directionOverride,
+        });
+
+        const nextPage: WebPageState = {
+          ...live,
+          regions: reconciled,
+          lastOcrKey: jobResult.ocrKey,
+          lastTranslationKey: live.lastTranslationKey ?? jobResult.translationKey,
+          ocrFromCache: jobResult.ocrFromCache,
+          translationFromCache: jobResult.translationFromCache,
+          detectedLanguage: jobResult.detectedLanguage,
+        };
+        const updated = [...pagesRef.current];
+        updated[pageIndex] = nextPage;
+        syncPages(updated);
+        await persistPageEditsManifest(nextPage, db);
+        setLastCacheBadge(
+          `OCR ${jobResult.ocrFromCache ? "HIT" : "miss"} · TR ${jobResult.translationFromCache ? "HIT" : "miss"}`,
+        );
+        await refreshStats();
+      } finally {
+        if (activeJobControllerRef.current === controller) {
+          activeJobControllerRef.current = null;
+          setIsTranslating(false);
+        }
+      }
+    },
+    [activeGlossary, buildPipelineDeps, refreshStats, syncPages],
+  );
+
+  const rescanPage = useCallback(
+    async (pageIndex: number): Promise<void> => {
+      const db = dbRef.current;
+      const mgr = settingsMgrRef.current;
+      const activePage = pagesRef.current[pageIndex];
+      if (!db || !mgr || !activePage) return;
+
+      activeJobControllerRef.current?.abort();
+      const controller = new AbortController();
+      activeJobControllerRef.current = controller;
+      setIsTranslating(true);
+      setLastError(null);
+
+      try {
+        const deps = buildPipelineDeps();
+        const sharedGlossary = toSharedSeriesGlossary(activeGlossary);
+        const primaryBudget =
+          mgr.getState().providers[deps.translation.primaryProviderId]?.maxInputTokens;
+
+        const { jobResult, nextRegions } = await runWebPageTranslation({
+          page: activePage,
+          getLivePage: () => pagesRef.current[pageIndex],
+          glossary: sharedGlossary,
+          contextWindow: buildPageContextWindow(pagesRef.current, pageIndex, 3, primaryBudget),
+          pipelineSettings: deps,
+          db,
+          bypassOcrCache: true,
+          bypassTranslationCache: true,
+          signal: controller.signal,
+          onProgress: (prog) => setProgress(prog),
+        });
+
+        if (jobResult.stale || jobResult.status === "cancelled") {
+          return;
+        }
+        if (jobResult.status === "failed" && jobResult.error) {
+          setLastError({ code: jobResult.error.code, message: jobResult.error.message });
+        }
+
+        const live = pagesRef.current[pageIndex];
+        if (!live || live.generation !== activePage.generation) return;
+
+        const currentDir = mgr.getState().worker.options.readingDirection;
+        const reconciled = mergePageRegionsWithEdits({
+          sourceId: live.entry.sourceId,
+          generation: live.generation,
+          baseRegions: nextRegions.filter((r) => !r.isAdded),
+          editsById: live.editsById,
+          addedRegions: live.addedRegions,
+          removedRegionIds: live.removedRegionIds,
+          readingDirection: live.directionOverride ?? currentDir,
+          explicitOrder: live.explicitOrder,
+          directionOverride: live.directionOverride,
+        });
+
+        const nextPage: WebPageState = {
+          ...live,
+          regions: reconciled,
+          lastOcrKey: jobResult.ocrKey,
+          lastTranslationKey: jobResult.translationKey,
+          ocrFromCache: jobResult.ocrFromCache,
+          translationFromCache: jobResult.translationFromCache,
+          detectedLanguage: jobResult.detectedLanguage,
+        };
+        const updated = [...pagesRef.current];
+        updated[pageIndex] = nextPage;
+        syncPages(updated);
+        await persistPageEditsManifest(nextPage, db);
+        setSelectedRegionId(reconciled[0]?.id ?? null);
+        setLastCacheBadge("OCR miss · TR miss");
         await refreshStats();
       } finally {
         if (activeJobControllerRef.current === controller) {
@@ -1777,6 +1965,10 @@ export function WebWorkspaceProvider({ children }: { children: React.ReactNode }
     const state = mgr.getState();
     try {
       const health = await checkWorkerHealth(workerCfg, state.network);
+      if (health.pipelineVersion && health.pipelineVersion !== state.worker.pipelineVersion) {
+        mgr.updateWorkerConfig({ pipelineVersion: health.pipelineVersion });
+        await persistSettings();
+      }
       return {
         ok: true,
         message: `OK (${health.device}, pipeline v${health.pipelineVersion}, languages: ${health.languages.join("/")})`,
@@ -1795,7 +1987,7 @@ export function WebWorkspaceProvider({ children }: { children: React.ReactNode }
         diagnosis,
       };
     }
-  }, []);
+  }, [persistSettings]);
 
   const fetchProviderModels = useCallback(async (providerId: string) => {
     const mgr = settingsMgrRef.current;
@@ -2059,6 +2251,8 @@ export function WebWorkspaceProvider({ children }: { children: React.ReactNode }
 
     translateScope,
     retrySingleRegion,
+    retryFailedRegions,
+    rescanPage,
     cancelTranslation,
     regenerateExpiredPatches,
 

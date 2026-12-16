@@ -451,6 +451,7 @@ export async function runWebPageTranslation(params: {
   pipelineSettings: Omit<PagePipelineSettings, "profileId" | "cache">;
   db: WebWorkspaceDatabase;
   onlyRegionIds?: readonly string[] | undefined;
+  bypassOcrCache?: boolean | undefined;
   bypassTranslationCache?: boolean | undefined;
   ocrOnly?: boolean | undefined;
   signal?: AbortSignal | undefined;
@@ -468,6 +469,7 @@ export async function runWebPageTranslation(params: {
     pipelineSettings,
     db,
     onlyRegionIds,
+    bypassOcrCache,
     bypassTranslationCache,
     ocrOnly,
     signal,
@@ -531,6 +533,7 @@ export async function runWebPageTranslation(params: {
     onProgress,
     ...(onlyRegionIds ? { onlyRegionIds } : {}),
     ...(onlyRegionIds ? { previousRegions } : {}),
+    ...(bypassOcrCache !== undefined ? { bypassOcrCache } : {}),
     ...(bypassTranslationCache !== undefined ? { bypassTranslationCache } : {}),
     ...(ocrOnly !== undefined ? { ocrOnly } : {}),
   };

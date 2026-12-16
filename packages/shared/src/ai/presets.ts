@@ -117,7 +117,7 @@ export function createProviderConfigFromPreset(
     route: overrides.route ?? preset.route,
     mode: overrides.mode ?? preset.mode,
     jsonMode: overrides.jsonMode ?? preset.jsonMode,
-    timeoutMs: overrides.timeoutMs ?? 30_000,
+    timeoutMs: overrides.timeoutMs ?? 60_000,
     maxConcurrency: overrides.maxConcurrency ?? (preset.route === "loopback" ? 1 : 2),
     ...(overrides.maxInputTokens !== undefined ? { maxInputTokens: overrides.maxInputTokens } : {}),
     ...(overrides.maxOutputTokens !== undefined

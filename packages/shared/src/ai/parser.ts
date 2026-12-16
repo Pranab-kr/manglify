@@ -29,8 +29,13 @@ const ENCLOSING_FENCE = /^```(?:json)?\s*\r?\n?([\s\S]*?)\r?\n?```\s*$/i;
 const REFUSAL_BOILERPLATE =
   /\b(?:i\s+(?:cannot|can't|am\s+unable\s+to)\s+(?:fulfill|assist|comply|translate)|violates\s+(?:our|the|my)?\s*(?:safety|content|usage)\s*policy)\b/i;
 
-function extractJsonObjectSubstring(text: string): string | null {
-  const start = text.indexOf("{");
+function extractJsonSubstring(text: string): string | null {
+  const firstBrace = text.indexOf("{");
+  const firstBracket = text.indexOf("[");
+  const openChar =
+    firstBrace === -1 ? "[" : firstBracket === -1 ? "{" : firstBracket < firstBrace ? "[" : "{";
+  const closeChar = openChar === "{" ? "}" : "]";
+  const start = openChar === "{" ? firstBrace : firstBracket;
   if (start === -1) {
     return null;
   }
@@ -53,9 +58,9 @@ function extractJsonObjectSubstring(text: string): string | null {
 
     if (ch === '"') {
       inString = true;
-    } else if (ch === "{") {
+    } else if (ch === openChar) {
       depth += 1;
-    } else if (ch === "}") {
+    } else if (ch === closeChar) {
       depth -= 1;
       if (depth === 0) {
         return text.slice(start, i + 1);
@@ -234,24 +239,19 @@ export function parseProviderChatResponse(
         : "";
   const cleaned = stripReasoningAndFences(rawContent);
 
+  let parsedValue: unknown = null;
   let parsedObject: Record<string, unknown> | null = null;
   let truncated = finishReason === "length";
   let candidateItems: unknown[] | null = null;
 
   if (cleaned.length > 0) {
     try {
-      const parsed = JSON.parse(cleaned) as unknown;
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        parsedObject = parsed as Record<string, unknown>;
-      }
+      parsedValue = JSON.parse(cleaned) as unknown;
     } catch {
-      const embedded = extractJsonObjectSubstring(cleaned);
+      const embedded = extractJsonSubstring(cleaned);
       if (embedded !== null) {
         try {
-          const parsed = JSON.parse(embedded) as unknown;
-          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-            parsedObject = parsed as Record<string, unknown>;
-          }
+          parsedValue = JSON.parse(embedded) as unknown;
         } catch {
           // Fall through to truncated salvage
         }
@@ -259,8 +259,30 @@ export function parseProviderChatResponse(
     }
   }
 
-  if (parsedObject && Array.isArray(parsedObject.lines)) {
-    candidateItems = parsedObject.lines;
+  if (Array.isArray(parsedValue)) {
+    candidateItems = parsedValue;
+  } else if (parsedValue && typeof parsedValue === "object") {
+    parsedObject = parsedValue as Record<string, unknown>;
+    const altList =
+      (Array.isArray(parsedObject.lines) ? parsedObject.lines : null) ??
+      (Array.isArray(parsedObject.translations) ? parsedObject.translations : null) ??
+      (Array.isArray(parsedObject.results) ? parsedObject.results : null) ??
+      (Array.isArray(parsedObject.items) ? parsedObject.items : null);
+    if (altList !== null) {
+      candidateItems = altList;
+    } else {
+      // Support flat {"<id>": "<translated text>"} maps when keys match requested IDs
+      const entries = Object.entries(parsedObject);
+      const stringEntries = entries.filter(([, val]) => typeof val === "string");
+      if (
+        stringEntries.length > 0 &&
+        stringEntries.some(
+          ([k]) => requestedById.has(k) || requestedLines.some((l) => l.id.endsWith(`::${k}`)),
+        )
+      ) {
+        candidateItems = stringEntries.map(([id, text]) => ({ id, text }));
+      }
+    }
   } else if (cleaned.includes('"lines"')) {
     const salvaged = salvageTruncatedLineObjects(cleaned);
     if (salvaged.length > 0 || truncated) {
@@ -288,6 +310,26 @@ export function parseProviderChatResponse(
     };
   }
 
+  // Build unambiguous "::suffix" lookup (e.g. "b1" -> "page-abc::b1") only when unique across batch
+  const suffixCounts = new Map<string, number>();
+  const suffixToFullId = new Map<string, string>();
+  for (const reqLine of requestedLines) {
+    const sep = reqLine.id.lastIndexOf("::");
+    if (sep >= 0) {
+      const suffix = reqLine.id.slice(sep + 2);
+      if (suffix.length > 0 && !requestedById.has(suffix)) {
+        suffixCounts.set(suffix, (suffixCounts.get(suffix) ?? 0) + 1);
+        suffixToFullId.set(suffix, reqLine.id);
+      }
+    }
+  }
+  const uniqueSuffixMap = new Map<string, string>();
+  for (const [suffix, fullId] of suffixToFullId.entries()) {
+    if (suffixCounts.get(suffix) === 1) {
+      uniqueSuffixMap.set(suffix, fullId);
+    }
+  }
+
   const verifiedMap = new Map<string, Line>();
   const unknownIds: string[] = [];
   const duplicateIds: string[] = [];
@@ -299,31 +341,32 @@ export function parseProviderChatResponse(
       continue;
     }
     const record = item as Record<string, unknown>;
-    const id = typeof record.id === "string" ? record.id : null;
+    const rawId = typeof record.id === "string" ? record.id.trim() : null;
     const text = typeof record.text === "string" ? record.text : null;
 
-    if (!id || text === null) {
+    if (!rawId || text === null) {
       continue;
     }
 
-    const originalLine = requestedById.get(id);
+    const resolvedId = requestedById.has(rawId) ? rawId : (uniqueSuffixMap.get(rawId) ?? rawId);
+    const originalLine = requestedById.get(resolvedId);
     if (!originalLine) {
-      unknownIds.push(id);
+      unknownIds.push(rawId);
       continue;
     }
 
     if (originalLine.text.trim().length > 0 && text.trim().length === 0) {
-      emptyLineIds.push(id);
+      emptyLineIds.push(resolvedId);
       continue;
     }
 
-    if (seenValidIds.has(id)) {
-      duplicateIds.push(id);
+    if (seenValidIds.has(resolvedId)) {
+      duplicateIds.push(resolvedId);
       continue;
     }
 
-    seenValidIds.add(id);
-    verifiedMap.set(id, { id, text });
+    seenValidIds.add(resolvedId);
+    verifiedMap.set(resolvedId, { id: resolvedId, text });
   }
 
   const verifiedLines: Line[] = [];

@@ -18,6 +18,7 @@ export interface FitTextOptions {
   minFontSizePx?: number | undefined;
   maxFontSizePx?: number | undefined;
   captionFontSizePx?: number | undefined;
+  captionPlacement?: "over" | "adjacent" | undefined;
   lineHeightMultiplier?: number | undefined;
   paddingXPx?: number | undefined;
   paddingYPx?: number | undefined;
@@ -392,19 +393,31 @@ export function fitTextToRegion(
   const totalTextHeightPx = wrapped.lines.length * lineHeightPx;
   const capW = Math.min(
     maxCaptionWidth,
-    Math.max(60, Math.ceil(wrapped.maxLineWidthPx) + capPadX * 2),
+    Math.max(
+      options.captionPlacement === "adjacent" ? 60 : Math.ceil(textBoxPx.width) + 8,
+      Math.ceil(wrapped.maxLineWidthPx) + capPadX * 2,
+    ),
   );
-  const capH = totalTextHeightPx + capPadY * 2;
+  const capH = Math.max(
+    options.captionPlacement === "adjacent" ? 0 : Math.ceil(textBoxPx.height) + 6,
+    totalTextHeightPx + capPadY * 2,
+  );
 
   const preferredX = textBoxPx.x + textBoxPx.width / 2 - capW / 2;
-  const belowY = textBoxPx.y + textBoxPx.height + 6;
-  const aboveY = textBoxPx.y - 6 - capH;
   const containerBottom = containerRect.y + containerRect.height - 6;
   const containerTop = containerRect.y + 6;
 
-  let preferredY = belowY;
-  if (belowY + capH > containerBottom && aboveY >= containerTop) {
-    preferredY = aboveY;
+  let preferredY: number;
+  if (options.captionPlacement === "adjacent") {
+    const belowY = textBoxPx.y + textBoxPx.height + 6;
+    const aboveY = textBoxPx.y - 6 - capH;
+    preferredY = belowY;
+    if (belowY + capH > containerBottom && aboveY >= containerTop) {
+      preferredY = aboveY;
+    }
+  } else {
+    // Center directly over the original text box so source text is hidden cleanly in place
+    preferredY = textBoxPx.y + (textBoxPx.height - capH) / 2;
   }
 
   const capBox = clampBoxToContainer(

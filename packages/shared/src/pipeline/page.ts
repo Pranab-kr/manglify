@@ -115,6 +115,7 @@ export interface PagePipelineSettings {
   onProgress?: ((progress: PageJobProgress) => void) | undefined;
   onlyRegionIds?: readonly string[] | undefined;
   previousRegions?: readonly PageRegionResult[] | undefined;
+  bypassOcrCache?: boolean | undefined;
   bypassTranslationCache?: boolean | undefined;
   ocrOnly?: boolean | undefined;
 }
@@ -687,7 +688,9 @@ export async function translateSource(
   let ocrFromCache = false;
   const transientPatchesByWorkerId = new Map<string, TemporaryPatch>();
 
-  const cachedOcr = await settings.cache?.getOcr(settings.profileId, ocrKey);
+  const cachedOcr = settings.bypassOcrCache
+    ? null
+    : await settings.cache?.getOcr(settings.profileId, ocrKey);
   if (cachedOcr) {
     ocrRecord = cachedOcr.value;
     ocrFromCache = true;

@@ -333,6 +333,95 @@ def test_borderless_multiline_text_groups_only_without_divider() -> None:
     assert len(groups[2].detections) == 1
 
 
+def _box_coverage_ratio(
+    inner: tuple[int, int, int, int],
+    target: tuple[int, int, int, int],
+) -> float:
+    ix1, iy1 = max(inner[0], target[0]), max(inner[1], target[1])
+    ix2, iy2 = min(inner[2], target[2]), min(inner[3], target[3])
+    if ix2 <= ix1 or iy2 <= iy1:
+        return 0.0
+    inter = float((ix2 - ix1) * (iy2 - iy1))
+    t_area = float(max(1, (target[2] - target[0]) * (target[3] - target[1])))
+    return inter / t_area
+
+
+def test_thin_jpeg_double_bubble_inner_box_covers_grouped_text_without_peeking() -> None:
+    """Thin 2px JPEG figure-8 bubbles compute inner_box covering >=90% of grouped text."""
+    import io
+
+    from app.pipeline.association import group_detections
+    from app.pipeline.slicer import TileDetection
+
+    img = Image.new("RGB", (720, 1200), (255, 255, 255))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle((0, 440, 720, 1200), fill=(180, 165, 195), outline=(25, 25, 25), width=2)
+    tail_pts = [(420, 420), (450, 560), (475, 420)]
+    draw.polygon(tail_pts, fill=(255, 255, 255), outline=(40, 40, 40), width=2)
+    draw.ellipse((90, -40, 410, 220), fill=(255, 255, 255), outline=(40, 40, 40), width=2)
+    draw.ellipse((230, 160, 600, 440), fill=(255, 255, 255), outline=(40, 40, 40), width=2)
+    draw.ellipse((93, -37, 407, 217), fill=(255, 255, 255))
+    draw.ellipse((233, 163, 597, 437), fill=(255, 255, 255))
+
+    font = _load_cjk_or_default_font(30)
+    draw.text((155, 45), "WIDE LINE ONE", font=font, fill=(20, 20, 20))
+    draw.text((150, 100), "WIDE LINE TWO", font=font, fill=(20, 20, 20))
+    draw.text((310, 260), "LOWER ONE", font=font, fill=(20, 20, 20))
+    draw.text((305, 315), "LOWER LINE TWO", font=font, fill=(20, 20, 20))
+
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=75)
+    buf.seek(0)
+    rgb = np.asarray(Image.open(buf).convert("RGB"))
+
+    dets = [
+        TileDetection(box=(150, 42, 378, 86), poly=None, score=0.95, tile_idx=0),
+        TileDetection(box=(146, 97, 382, 145), poly=None, score=0.95, tile_idx=0),
+        TileDetection(box=(305, 256, 495, 300), poly=None, score=0.95, tile_idx=0),
+        TileDetection(box=(300, 312, 545, 358), poly=None, score=0.95, tile_idx=0),
+    ]
+    groups = group_detections(rgb, dets, "vertical-strip")
+    assert len(groups) == 2
+    for grp in groups:
+        assert grp.enclosed is True
+        assert grp.inner_box is not None
+        assert grp.fill_hex is not None
+        assert len(grp.detections) == 2
+        cov = _box_coverage_ratio(grp.inner_box, grp.text_box)
+        assert cov >= 0.90, f"inner_box {grp.inner_box} only covers {cov:.2f} of {grp.text_box}"
+
+
+def test_thin_1px_outline_bubble_over_white_background_does_not_leak() -> None:
+    """A 1px anti-aliased JPEG speech bubble over white page background stays enclosed."""
+    import io
+
+    from app.pipeline.association import group_detections
+    from app.pipeline.slicer import TileDetection
+
+    img = Image.new("RGB", (720, 900), (255, 255, 255))
+    draw = ImageDraw.Draw(img)
+    draw.ellipse((150, 120, 560, 400), fill=(255, 255, 255), outline=(70, 70, 70), width=1)
+    font = _load_cjk_or_default_font(28)
+    draw.text((230, 210), "THIN BORDER", font=font, fill=(20, 20, 20))
+    draw.text((220, 265), "STILL ENCLOSED", font=font, fill=(20, 20, 20))
+
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=80)
+    buf.seek(0)
+    rgb = np.asarray(Image.open(buf).convert("RGB"))
+
+    dets = [
+        TileDetection(box=(225, 206, 465, 250), poly=None, score=0.94, tile_idx=0),
+        TileDetection(box=(215, 262, 485, 306), poly=None, score=0.94, tile_idx=0),
+    ]
+    groups = group_detections(rgb, dets, "vertical-strip")
+    assert len(groups) == 1
+    grp = groups[0]
+    assert grp.enclosed is True
+    assert grp.inner_box is not None
+    assert _box_coverage_ratio(grp.inner_box, grp.text_box) >= 0.90
+
+
 def test_normalized_upright_coordinates_strict_bounds() -> None:
     """Normalized boxes satisfy 0<=x,y, width>0, height>0, x+width<=1, y+height<=1."""
     from app.pipeline.association import normalize_pixel_box

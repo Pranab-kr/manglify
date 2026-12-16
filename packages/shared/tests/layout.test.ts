@@ -91,6 +91,21 @@ describe("Text fitting and shared PageRenderPlan", () => {
       expect(item.mode).toBe("caption");
       expect(item.fillHex).toBeNull();
     }
+    // Dialogue caption covers original text box in place without shifting onto the next line
+    const dialogueCap = plan.items[0];
+    expect(dialogueCap).toBeDefined();
+    if (dialogueCap) {
+      expect(dialogueCap.boxPx.y).toBeLessThanOrEqual(dialogueCap.textBoxPx.y);
+      expect(dialogueCap.boxPx.y + dialogueCap.boxPx.height).toBeGreaterThanOrEqual(
+        dialogueCap.textBoxPx.y + dialogueCap.textBoxPx.height,
+      );
+    }
+    // SFX caption stays adjacent so original SFX artwork remains visible
+    const sfxCap = plan.items[1];
+    expect(sfxCap).toBeDefined();
+    if (sfxCap) {
+      expect(sfxCap.boxPx.y).toBeGreaterThanOrEqual(sfxCap.textBoxPx.y + sfxCap.textBoxPx.height);
+    }
   });
 
   it("handles unloaded fonts with deterministic fallback metrics and updates once font loads", () => {

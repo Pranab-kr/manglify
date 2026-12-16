@@ -992,4 +992,86 @@ describe("router fallback and provenance isolation", () => {
     expect(arrayContentRes.lines).toEqual([{ id: "b1", text: "Good morning" }]);
     expect(arrayContentRes.failures).toEqual([{ id: "b2", code: "invalid" }]);
   });
+
+  it("recovers full-page batches when LLMs return short ::suffix IDs, top-level JSON arrays, ID-keyed maps, or choke on json_object in auto mode", async () => {
+    const provider = makeProvider({ jsonMode: "auto" });
+    const req = makeRequest({
+      lines: [
+        { id: "page-abc123::b1", text: "おはよう" },
+        { id: "page-abc123::b2", text: "ごめんね" },
+      ],
+    });
+
+    // 1. Short ::suffix IDs in a top-level JSON array (still rejects unknown IDs)
+    const suffixRes = await translatePageWithDiagnostics(req, provider, {
+      network: "local-only",
+      consents: [makeGrant(provider)],
+      resolveCredential: () => null,
+      fetchImpl: async () =>
+        jsonResponse(
+          chatOkBody(
+            JSON.stringify([
+              { id: "b1", text: "Good morning!" },
+              { id: "b2", text: "Sorry!" },
+              { id: "b99", text: "Unknown injected" },
+            ]),
+          ),
+        ),
+    });
+    expect(suffixRes.diagnostics.totalAttempts).toBe(1);
+    expect(suffixRes.diagnostics.unknownIds).toEqual(["b99"]);
+    expect(suffixRes.response.lines).toEqual([
+      { id: "page-abc123::b1", text: "Good morning!" },
+      { id: "page-abc123::b2", text: "Sorry!" },
+    ]);
+
+    // 2. Object map keyed directly by requested IDs
+    const mapRes = await translatePage(req, provider, {
+      network: "local-only",
+      consents: [makeGrant(provider)],
+      resolveCredential: () => null,
+      fetchImpl: async () =>
+        jsonResponse(
+          chatOkBody(
+            JSON.stringify({
+              "page-abc123::b1": "Morning!",
+              "page-abc123::b2": "My bad!",
+            }),
+          ),
+        ),
+    });
+    expect(mapRes.lines).toEqual([
+      { id: "page-abc123::b1", text: "Morning!" },
+      { id: "page-abc123::b2", text: "My bad!" },
+    ]);
+
+    // 3. Auto jsonMode strips response_format on retry when attempt 1 returns empty/invalid 200 content
+    const seenBodies: Array<Record<string, unknown>> = [];
+    const autoStripRes = await translatePage(req, provider, {
+      network: "local-only",
+      consents: [makeGrant(provider)],
+      resolveCredential: () => null,
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        seenBodies.push(body);
+        if (seenBodies.length === 1) {
+          return jsonResponse(chatOkBody(""));
+        }
+        return jsonResponse(
+          chatOkBody(
+            JSON.stringify({
+              lines: [
+                { id: "page-abc123::b1", text: "Morning!" },
+                { id: "page-abc123::b2", text: "Sorry!" },
+              ],
+            }),
+          ),
+        );
+      },
+    });
+    expect(seenBodies).toHaveLength(2);
+    expect(seenBodies[0]?.response_format).toEqual({ type: "json_object" });
+    expect(seenBodies[1]?.response_format).toBeUndefined();
+    expect(autoStripRes.lines).toHaveLength(2);
+  });
 });

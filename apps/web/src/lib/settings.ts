@@ -56,6 +56,7 @@ export interface BlockedConnectionDiagnosis {
 }
 
 export const DEFAULT_WEB_WORKER_URL = "http://127.0.0.1:8000";
+export const DEFAULT_OCR_PIPELINE_VERSION = "2.1.0";
 
 export function inferRouteFromBaseUrl(rawUrl: string): ProviderRoute {
   try {
@@ -96,7 +97,7 @@ export function createDefaultWebSettingsState(): WebSettingsState {
     worker: {
       baseUrl: DEFAULT_WEB_WORKER_URL,
       route: "loopback",
-      pipelineVersion: "2.0.0",
+      pipelineVersion: DEFAULT_OCR_PIPELINE_VERSION,
       options: {
         sourceLang: "auto",
         readingDirection: "rtl",
@@ -194,8 +195,17 @@ export class WebSettingsManager {
   replaceState(nextState: WebSettingsState): void {
     const cloned = structuredClone(nextState);
     const sfxPref = cloned.sfxPreference ?? (cloned.showSfx ? "caption" : DEFAULT_SFX_PREFERENCE);
+    // Automatically upgrade legacy 2.0.0 OCR cache keys so improved bubble segmentation takes effect
+    const pipelineVersion =
+      !cloned.worker.pipelineVersion || cloned.worker.pipelineVersion === "2.0.0"
+        ? DEFAULT_OCR_PIPELINE_VERSION
+        : cloned.worker.pipelineVersion;
     this.state = {
       ...cloned,
+      worker: {
+        ...cloned.worker,
+        pipelineVersion,
+      },
       sfxPreference: sfxPref,
       showSfx: sfxPref !== "preserve",
     };

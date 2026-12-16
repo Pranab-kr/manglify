@@ -13,6 +13,7 @@ from app.pipeline.segmenter import (
     BubbleInterior,
     PanelRegion,
     box_iou,
+    compute_bubble_inner_box,
     estimate_bubble_interior,
 )
 from app.pipeline.slicer import TileDetection
@@ -320,10 +321,22 @@ def group_detections(
         is_vertical = ((tb[3] - tb[1]) > (tb[2] - tb[0]) * 1.4) or any(
             (d.box[3] - d.box[1]) > (d.box[2] - d.box[0]) * 1.4 for d in c_dets
         )
+        resolved_inner_box = c_est.inner_box if c_est.enclosed else None
+        if c_est.enclosed and c_est.mask_roi is not None:
+            ox, oy = c_est.roi_origin
+            local_tb = (tb[0] - ox, tb[1] - oy, tb[2] - ox, tb[3] - oy)
+            recomputed = compute_bubble_inner_box(c_est.mask_roi, local_tb)
+            if recomputed is not None:
+                resolved_inner_box = (
+                    ox + recomputed[0],
+                    oy + recomputed[1],
+                    ox + recomputed[2],
+                    oy + recomputed[3],
+                )
         groups.append(
             GroupedRegion(
                 text_box=tb,
-                inner_box=c_est.inner_box if c_est.enclosed else None,
+                inner_box=resolved_inner_box,
                 contour_box=c_est.contour_box if c_est.enclosed else None,
                 enclosed=c_est.enclosed,
                 fill_hex=c_est.fill_hex if c_est.enclosed else None,

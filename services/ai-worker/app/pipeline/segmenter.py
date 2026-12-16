@@ -242,6 +242,138 @@ def _split_joined_bubble_lobe(
     return lobe_mask, sibling_mask
 
 
+def compute_bubble_inner_box(
+    comp_mask: np.ndarray,
+    target_box: tuple[int, int, int, int] | None = None,
+) -> tuple[int, int, int, int] | None:
+    """Compute a safe interior rectangle inside comp_mask that maximizes text coverage.
+
+    Uses morphological opening to sever thin speech-bubble tails without shrinking the
+    main bubble body, then erodes gently to stay clear of the bubble outline before
+    selecting the inscribed rectangle that covers the target text box most completely.
+    """
+    mh, mw = comp_mask.shape[:2]
+    if mh < 12 or mw < 12 or int(np.sum(comp_mask > 0)) < 64:
+        return None
+
+    # Sever thin protruding tails while keeping the main bubble radius intact
+    open_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (13, 13))
+    body_mask = cv2.morphologyEx(comp_mask, cv2.MORPH_OPEN, open_k)
+    if int(np.sum(body_mask > 0)) < 64:
+        small_open = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
+        body_mask = cv2.morphologyEx(comp_mask, cv2.MORPH_OPEN, small_open)
+        if int(np.sum(body_mask > 0)) < 64:
+            body_mask = comp_mask
+
+    # Gentle interior clearance so solid fill never overlaps dark bubble borders
+    erode_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
+    safe_mask = cv2.erode(body_mask, erode_k)
+    if int(np.sum(safe_mask > 0)) < 64:
+        safe_mask = body_mask
+
+    if target_box is None:
+        return _max_inscribed_rect(safe_mask)
+
+    ys, xs = np.where(safe_mask > 0)
+    if len(xs) < 64:
+        return None
+    min_y, max_y = int(np.min(ys)), int(np.max(ys)) + 1
+    safe_area = float(len(xs))
+
+    tx1 = max(0, min(mw - 1, int(target_box[0])))
+    ty1 = max(0, min(mh - 1, int(target_box[1])))
+    tx2 = max(tx1 + 1, min(mw, int(target_box[2])))
+    ty2 = max(ty1 + 1, min(mh, int(target_box[3])))
+    t_cx = (tx1 + tx2) // 2
+    t_area = float(max(1, (tx2 - tx1) * (ty2 - ty1)))
+
+    # Candidate Y boundaries anchored around the actual text span plus breathing room
+    top_candidates = sorted(
+        {
+            max(min_y, min(max_y - 8, y))
+            for y in (
+                min_y,
+                min_y + (max_y - min_y) // 10,
+                min_y + (max_y - min_y) // 5,
+                ty1 - 28,
+                ty1 - 18,
+                ty1 - 10,
+                ty1 - 4,
+                ty1,
+                ty1 + 4,
+            )
+            if y < max_y - 8
+        }
+    )
+    bot_candidates = sorted(
+        {
+            max(min_y + 8, min(max_y, y))
+            for y in (
+                ty2 - 4,
+                ty2,
+                ty2 + 4,
+                ty2 + 10,
+                ty2 + 18,
+                ty2 + 28,
+                max_y - (max_y - min_y) // 5,
+                max_y - (max_y - min_y) // 10,
+                max_y,
+            )
+            if y > min_y + 8
+        }
+    )
+
+    best_rect: tuple[int, int, int, int] | None = None
+    best_score = -1.0
+
+    for y1 in top_candidates:
+        for y2 in bot_candidates:
+            if y2 - y1 < 14:
+                continue
+            col_ok = np.all(safe_mask[y1:y2, :] > 0, axis=0)
+            if not np.any(col_ok):
+                continue
+
+            # Find contiguous horizontal runs where every row in [y1, y2) is inside safe_mask
+            padded = np.concatenate(([False], col_ok, [False]))
+            edges = np.diff(padded.astype(np.int8))
+            starts = np.where(edges == 1)[0]
+            ends = np.where(edges == -1)[0]
+
+            chosen: tuple[int, int] | None = None
+            best_run_overlap = -1
+            for s, e in zip(starts, ends, strict=True):
+                si, ei = int(s), int(e)
+                if ei - si < 16:
+                    continue
+                if si <= t_cx < ei:
+                    chosen = (si, ei)
+                    break
+                ov = min(ei, tx2) - max(si, tx1)
+                if ov > best_run_overlap:
+                    best_run_overlap = ov
+                    chosen = (si, ei)
+
+            if chosen is None:
+                continue
+            x1, x2 = chosen
+            # Coverage of target_box is primary so original text is completely hidden
+            ix1, iy1 = max(x1, tx1), max(y1, ty1)
+            ix2, iy2 = min(x2, tx2), min(y2, ty2)
+            inter = float(max(0, ix2 - ix1) * max(0, iy2 - iy1))
+            coverage = inter / t_area
+            area_frac = float((x2 - x1) * (y2 - y1)) / max(1.0, safe_area)
+            # Prefer full horizontal/vertical coverage of text, then larger interior area
+            score = coverage * 2.0 + area_frac * 0.45
+            if score > best_score:
+                best_score = score
+                best_rect = (x1, y1, x2, y2)
+
+    if best_rect is not None:
+        return best_rect
+    return _max_inscribed_rect(safe_mask)
+
+
 def estimate_bubble_interior(
     rgb: np.ndarray,
     text_box: tuple[int, int, int, int],
@@ -268,7 +400,8 @@ def estimate_bubble_interior(
 
     t_patch = roi[ty1 - ry1 : ty2 - ry1, tx1 - rx1 : tx2 - rx1]
     t_gray = cv2.cvtColor(t_patch, cv2.COLOR_RGB2GRAY)
-    bg_luma = float(np.percentile(t_gray, 80))
+    # Use the 60th percentile so sparse white text strokes over dark art never mimic a white bubble
+    bg_luma = float(np.percentile(t_gray, 60))
     is_light_bubble = bg_luma >= 180.0
 
     if not is_light_bubble:
@@ -286,20 +419,22 @@ def estimate_bubble_interior(
         kernel_close = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
         filled = cv2.morphologyEx(uniform_mask, cv2.MORPH_CLOSE, kernel_close)
     else:
-        light_pixels = t_patch[t_gray >= 210]
+        light_pixels = t_patch[t_gray >= 205]
         if len(light_pixels) < 10:
             return BubbleInterior(enclosed=False)
         bg_rgb_ref = np.median(light_pixels, axis=0)
         color_dist = np.linalg.norm(roi.astype(np.float32) - bg_rgb_ref[None, None, :], axis=-1)
-        uniform_mask = ((color_dist <= 22.0) & (roi_gray >= 205)).astype(np.uint8)
+        uniform_mask = ((color_dist <= 25.0) & (roi_gray >= 200)).astype(np.uint8)
         kernel_close = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
         filled = cv2.morphologyEx(uniform_mask, cv2.MORPH_CLOSE, kernel_close)
         tb_mask = np.zeros_like(filled)
         tb_mask[ty1 - ry1 : ty2 - ry1, tx1 - rx1 : tx2 - rx1] = 1
-        outline = (roi_gray < 110) & (tb_mask == 0)
+        # Preserve thin 1-2px anti-aliased JPEG speech-bubble borders outside the seed box
+        outline = (roi_gray < 185) & (tb_mask == 0)
         filled[outline] = 0
 
-    _, labels, stats, _ = cv2.connectedComponentsWithStats(filled, connectivity=8)
+    # Use 4-connectivity so thin 1px diagonal speech-bubble outlines never leak into page margins
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(filled, connectivity=4)
     local_tx1, local_ty1 = tx1 - rx1, ty1 - ry1
     local_tx2, local_ty2 = tx2 - rx1, ty2 - ry1
     tb_labels = labels[local_ty1:local_ty2, local_tx1:local_tx2]
@@ -342,8 +477,14 @@ def estimate_bubble_interior(
     rectangularity = float(comp_area) / float(max(1, cw * ch))
     contour_box = (rx1 + cx, ry1 + cy, rx1 + cx + cw, ry1 + cy + ch)
 
-    # Reject open page background and full-panel frames
+    # Reject open page background, full panels, and tiny fragments smaller than the text itself
     if comp_area > 0.25 * page_area:
+        return BubbleInterior(enclosed=False)
+    if (
+        comp_area < 1.10 * text_area
+        or cw < int((tx2 - tx1) * 0.88)
+        or ch < int((ty2 - ty1) * 0.88)
+    ):
         return BubbleInterior(enclosed=False)
 
     touches_left = cx == 0 and rx1 == 0
@@ -371,7 +512,8 @@ def estimate_bubble_interior(
     if panels and any(box_iou(contour_box, p.box) >= 0.72 for p in panels):
         return BubbleInterior(enclosed=False)
 
-    dilated = cv2.dilate(comp_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
+    # Use a 1-pixel outer boundary ring so thin 1-2px outlines over white pages are not diluted
+    dilated = cv2.dilate(comp_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
     ring = (dilated - comp_mask) > 0
     if sibling_mask is not None:
         # Exclude the synthetic cut seam shared with a joined sibling bubble lobe
@@ -383,7 +525,7 @@ def estimate_bubble_interior(
         return BubbleInterior(enclosed=False)
     ring_gray = roi_gray[ring]
     border_ratio = (
-        float(np.mean(ring_gray < 150)) if is_light_bubble else float(np.mean(ring_gray > 140))
+        float(np.mean(ring_gray < 190)) if is_light_bubble else float(np.mean(ring_gray > 140))
     )
     if border_ratio < 0.60:
         return BubbleInterior(enclosed=False)
@@ -395,16 +537,9 @@ def estimate_bubble_interior(
     if comp_std > 16.0:
         return BubbleInterior(enclosed=False)
 
-    # Erode perimeter to stay clear of bubble borders and sever thin protruding tails
-    erode_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (13, 13))
-    core_mask = cv2.erode(comp_mask, erode_k)
-    if np.sum(core_mask) < 64:
-        small_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
-        core_mask = cv2.erode(comp_mask, small_k)
-        if np.sum(core_mask) < 64:
-            core_mask = comp_mask
-
-    local_inner = _max_inscribed_rect(core_mask)
+    local_inner = compute_bubble_inner_box(
+        comp_mask, (local_tx1, local_ty1, local_tx2, local_ty2)
+    )
     if local_inner is None:
         return BubbleInterior(enclosed=False)
 

@@ -48,6 +48,8 @@ export default function ReaderPage() {
     setHoldCompare,
     translateScope,
     retrySingleRegion,
+    retryFailedRegions,
+    rescanPage,
     cancelTranslation,
     updateWorkerSettings,
     updateSfxPreference,
@@ -161,6 +163,9 @@ export default function ReaderPage() {
     0,
   );
   const totalRegions = pages.reduce((sum, p) => sum + p.regions.length, 0);
+  const failedOnCurrentPage = (currentPage?.regions ?? []).filter(
+    (r) => !r.isAdded && r.status === "failed",
+  ).length;
 
   return (
     <div className="mx-auto flex max-w-7xl flex-col gap-4 px-4 py-4">
@@ -195,6 +200,17 @@ export default function ReaderPage() {
             >
               {isTranslating ? "Translating…" : "Translate Page"}
             </button>
+
+            {failedOnCurrentPage > 0 && !isTranslating && (
+              <button
+                type="button"
+                data-testid="retry-failed-btn"
+                onClick={() => void retryFailedRegions(activePageIndex)}
+                className="rounded-lg border border-amber-600 bg-amber-950/60 px-3 py-1.5 text-xs font-semibold text-amber-200 hover:bg-amber-900/60"
+              >
+                Retry Failed ({failedOnCurrentPage})
+              </button>
+            )}
 
             {pages.length > 1 && (
               <button
@@ -387,9 +403,22 @@ export default function ReaderPage() {
               )}
             </div>
 
-            <span data-testid="reader-cache-badge" className="text-[11px] text-slate-400">
-              {lastCacheBadge}
-            </span>
+            <div className="flex items-center gap-3">
+              {pages.length > 0 && (
+                <button
+                  type="button"
+                  data-testid="reader-rescan-btn"
+                  disabled={isTranslating}
+                  onClick={() => void rescanPage(activePageIndex)}
+                  className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs font-semibold text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+                >
+                  Re-scan Page
+                </button>
+              )}
+              <span data-testid="reader-cache-badge" className="text-[11px] text-slate-400">
+                {lastCacheBadge}
+              </span>
+            </div>
           </div>
         )}
 

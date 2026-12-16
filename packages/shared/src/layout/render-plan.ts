@@ -210,6 +210,7 @@ function buildContinuousSeamItemGeometry(
       minFontSizePx: typography?.fontSizePx ?? options.minFontSizePx,
       maxFontSizePx: typography?.fontSizePx ?? options.maxFontSizePx,
       captionFontSizePx: options.captionFontSizePx,
+      captionPlacement: region.kind === "sfx" ? "adjacent" : "over",
       lineHeightMultiplier: typography?.lineHeight,
       align: typography?.align ?? "center",
     },
@@ -394,6 +395,7 @@ export function buildPageRenderPlan(input: BuildPageRenderPlanInput): PageRender
         minFontSizePx: typography?.fontSizePx ?? options.minFontSizePx,
         maxFontSizePx: typography?.fontSizePx ?? options.maxFontSizePx,
         captionFontSizePx: options.captionFontSizePx,
+        captionPlacement: effectiveRegion.kind === "sfx" ? "adjacent" : "over",
         lineHeightMultiplier: typography?.lineHeight,
         align: typography?.align ?? "center",
       });
@@ -517,6 +519,8 @@ export function renderPlanToCanvas(
       );
     } else if (item.mode === "bubble" && item.fillHex) {
       ctx.fillStyle = item.fillHex;
+      // Cover both the original text box and the inscribed bubble interior so no edge characters peek out
+      ctx.fillRect(item.textBoxPx.x, item.textBoxPx.y, item.textBoxPx.width, item.textBoxPx.height);
       ctx.fillRect(item.boxPx.x, item.boxPx.y, item.boxPx.width, item.boxPx.height);
     } else {
       ctx.fillStyle = "rgba(15, 23, 42, 0.88)";

@@ -256,6 +256,20 @@ export function PageStage({
                   }}
                 />
               )}
+              {item.mode === "bubble" && item.fillHex && !item.transientPatch && (
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute"
+                  style={{
+                    left: `${item.textBoxPx.x}px`,
+                    top: `${item.textBoxPx.y}px`,
+                    width: `${item.textBoxPx.width}px`,
+                    height: `${item.textBoxPx.height}px`,
+                    backgroundColor: item.fillHex,
+                    borderRadius: "6px",
+                  }}
+                />
+              )}
               <button
                 type="button"
                 data-region-id={item.id}
@@ -271,7 +285,7 @@ export function PageStage({
                 onClick={() => onSelectRegion(item.id)}
                 title={item.expandable && item.translatedText ? item.translatedText : undefined}
                 className={`absolute appearance-none overflow-hidden border-0 p-0 text-left focus:outline-none ${
-                  selectedRegionId === item.id ? "ring-2 ring-sky-400" : ""
+                  selectedRegionId === item.id ? "ring-1 ring-sky-400/75" : ""
                 }`}
                 style={{
                   left: `${left}px`,

@@ -698,6 +698,19 @@ export async function translatePageWithDiagnostics(
 
       if (!repairRetried && attempts < MAX_ATTEMPTS_PER_BATCH) {
         repairRetried = true;
+        // If auto jsonMode returned empty/invalid output with response_format enabled,
+        // retry without response_format so providers that choke on json_object recover cleanly.
+        if (
+          provider.jsonMode === "auto" &&
+          includeResponseFormat &&
+          !responseFormatStripRetried &&
+          parsed.invalidOutput &&
+          parsed.verifiedLines.length === 0
+        ) {
+          includeResponseFormat = false;
+          responseFormatStripRetried = true;
+          strippedOptionalParameters.push("response_format");
+        }
         pendingLines = remaining;
         continue;
       }
