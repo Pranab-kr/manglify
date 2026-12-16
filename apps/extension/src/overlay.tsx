@@ -48,6 +48,15 @@ export interface OverlayErrorNotice {
   blockedCdnOrigin?: string | undefined;
 }
 
+export interface ChapterProgressSummary {
+  total: number;
+  completed: number;
+  pending: number;
+  failed: number;
+  status: "idle" | "running" | "completed" | "paused" | "cancelled";
+  message?: string | undefined;
+}
+
 export interface OverlayControllerProps {
   origin: string;
   sourceLang: SourceLanguage;
@@ -62,6 +71,7 @@ export interface OverlayControllerProps {
   autoScrollTranslate?: boolean | undefined;
   fabPosition: { x: number; y: number };
   progress: PageJobProgress | null;
+  chapterProgress?: ChapterProgressSummary | null | undefined;
   pages: OverlayPageEntry[];
   manualSelection?: Box | undefined;
   interruptedJobs?: SanitizedJobMetadata[] | undefined;
@@ -1056,6 +1066,52 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
           </div>
 
           {/* Progress Status */}
+          {props.chapterProgress && props.chapterProgress.total > 0 && (
+            <div
+              data-testid="chapter-progress"
+              role="status"
+              aria-live="polite"
+              style={{
+                fontSize: "12px",
+                fontWeight: 600,
+                color:
+                  props.chapterProgress.status === "completed"
+                    ? "#86efac"
+                    : props.chapterProgress.status === "paused"
+                      ? "#fde68a"
+                      : props.chapterProgress.status === "cancelled"
+                        ? "#fca5a5"
+                        : "#7dd3fc",
+                background: "#020617",
+                padding: "6px 8px",
+                borderRadius: "6px",
+                border: "1px solid #1e293b",
+              }}
+            >
+              {props.chapterProgress.message ??
+                (props.chapterProgress.status === "running"
+                  ? `Translating chapter · ${props.chapterProgress.completed}/${props.chapterProgress.total} panels${
+                      props.chapterProgress.pending > 0
+                        ? ` · ${props.chapterProgress.pending} pending`
+                        : ""
+                    }${props.chapterProgress.failed > 0 ? ` · ${props.chapterProgress.failed} failed` : ""}`
+                  : props.chapterProgress.status === "completed"
+                    ? `Chapter ready · ${props.chapterProgress.completed}/${props.chapterProgress.total} panels${
+                        props.chapterProgress.failed > 0
+                          ? ` · ${props.chapterProgress.failed} failed`
+                          : ""
+                      }`
+                    : props.chapterProgress.status === "cancelled"
+                      ? `Cancelled · ${props.chapterProgress.completed}/${props.chapterProgress.total} panels`
+                      : props.chapterProgress.status === "paused"
+                        ? `Paused · ${props.chapterProgress.completed}/${props.chapterProgress.total} panels${
+                            props.chapterProgress.failed > 0
+                              ? ` · ${props.chapterProgress.failed} failed`
+                              : ""
+                          }`
+                        : `Ready · ${props.chapterProgress.total} panels`)}
+            </div>
+          )}
           <div
             data-testid="overlay-progress"
             role="status"

@@ -72,10 +72,47 @@ export function createWxtBrowserApiAdapter(): BrowserApiAdapter {
   };
 }
 
+const CONTEXT_INVALIDATED_RE =
+  /extension context invalidated|context invalidated|receiving end does not exist|message port closed/i;
+
+export function isExtensionContextInvalidatedError(err: unknown): boolean {
+  if (typeof browser === "undefined" || !browser.runtime?.id) {
+    return true;
+  }
+  const msg = err instanceof Error ? err.message : typeof err === "string" ? err : "";
+  return CONTEXT_INVALIDATED_RE.test(msg);
+}
+
 export async function sendExtensionMessage<T extends ExtensionResponse = ExtensionResponse>(
   message: ExtensionRuntimeMessage,
 ): Promise<T> {
-  return (await browser.runtime.sendMessage(message)) as T;
+  if (typeof browser === "undefined" || !browser.runtime?.id) {
+    return {
+      ok: false,
+      code: "context_invalidated",
+      message: "Manglify was updated or reloaded. Refresh this tab to continue.",
+    } as T;
+  }
+  try {
+    const response = (await browser.runtime.sendMessage(message)) as T | undefined;
+    if (!response || typeof response !== "object") {
+      return {
+        ok: false,
+        code: "context_invalidated",
+        message: "Manglify background stopped responding. Refresh this tab to continue.",
+      } as T;
+    }
+    return response;
+  } catch (err) {
+    if (isExtensionContextInvalidatedError(err)) {
+      return {
+        ok: false,
+        code: "context_invalidated",
+        message: "Manglify was updated or reloaded. Refresh this tab to continue.",
+      } as T;
+    }
+    throw err;
+  }
 }
 
 /**

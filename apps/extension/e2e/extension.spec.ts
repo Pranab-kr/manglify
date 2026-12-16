@@ -84,6 +84,8 @@ test.describe("Manglify built Chrome MV3 extension E2E", () => {
     const jaPng = makePng(800, 1200, [242, 242, 242]);
     const koPng = makePng(800, 1200, [230, 236, 244]);
     const zhPng = makePng(800, 1200, [244, 236, 230]);
+    const lazy4Png = makePng(800, 1200, [234, 244, 234]);
+    const lazy5Png = makePng(800, 1200, [244, 234, 244]);
 
     // 1. Denied cross-origin CDN server (on localhost while site runs on 127.0.0.1)
     const cdnServer = createServer((_req, res) => {
@@ -236,6 +238,16 @@ test.describe("Manglify built Chrome MV3 extension E2E", () => {
       if (url.pathname === "/zh.png") {
         res.writeHead(200, { "Content-Type": "image/png" });
         res.end(zhPng);
+        return;
+      }
+      if (url.pathname === "/lazy4.png") {
+        res.writeHead(200, { "Content-Type": "image/png" });
+        res.end(lazy4Png);
+        return;
+      }
+      if (url.pathname === "/lazy5.png") {
+        res.writeHead(200, { "Content-Type": "image/png" });
+        res.end(lazy5Png);
         return;
       }
 
@@ -493,7 +505,8 @@ test.describe("Manglify built Chrome MV3 extension E2E", () => {
       ).toContainText("Stage: cancelled");
       releaseDelayedLlm();
 
-      // Test Auto-Translate on Scroll across a 3-panel vertical strip
+      // Test Visible-First Chapter Queue (offscreen translation without scrolling, lazy insertion,
+      // cancellation, and stale-session cleanup) across a multi-panel vertical strip
       await readerPage.setViewportSize({ width: 900, height: 800 });
       await readerPage.goto(`http://127.0.0.1:${sitePort}/strip`);
       await grantActiveTabAndGetTabId(readerPage, `http://127.0.0.1:${sitePort}/strip`);
@@ -501,23 +514,61 @@ test.describe("Manglify built Chrome MV3 extension E2E", () => {
       await popupPage.getByTestId("popup-translate-page").click();
       await readerPage.bringToFront();
 
-      // Panel 1 (visible) and Panel 2 (immediate lookahead) translate automatically
+      // Panel 1 (visible), Panel 2, AND far-offscreen Panel 3 (y=2000) ALL translate without scrolling!
       await expect(
         readerPage.locator('[data-manglify-root="true"] [data-region-id="img-1::b1"]'),
       ).toBeVisible();
       await expect(
         readerPage.locator('[data-manglify-root="true"] [data-region-id="img-2::b1"]'),
       ).toBeVisible();
-      // Panel 3 (far below fold at y=2000) has NOT been translated yet
-      await expect(
-        readerPage.locator('[data-manglify-root="true"] [data-region-id="img-3::b1"]'),
-      ).toHaveCount(0);
-
-      // Scroll down to Panel 3 -> auto-translates without clicking Translate again!
-      await readerPage.evaluate(() => window.scrollTo(0, 1950));
       await expect(
         readerPage.locator('[data-manglify-root="true"] [data-region-id="img-3::b1"]'),
       ).toBeVisible();
+      await expect(
+        readerPage.locator('[data-manglify-root="true"] [data-testid="chapter-progress"]'),
+      ).toContainText("3/3 panels");
+
+      // Lazy-loaded 4th panel inserted dynamically joins the chapter queue ONCE and translates automatically
+      const ocrBeforeLazy = ocrCalls;
+      await readerPage.evaluate(() => {
+        const main = document.querySelector("main");
+        const img = document.createElement("img");
+        img.id = "panel-4";
+        img.src = "/lazy4.png";
+        img.style.cssText = "width:600px;height:1000px;display:block;";
+        main?.appendChild(img);
+      });
+      await expect(
+        readerPage.locator('[data-manglify-root="true"] [data-region-id="img-4::b1"]'),
+      ).toBeVisible();
+      await expect(
+        readerPage.locator('[data-manglify-root="true"] [data-testid="chapter-progress"]'),
+      ).toContainText("4/4 panels");
+      expect(ocrCalls).toBe(ocrBeforeLazy + 1);
+
+      // Late panel + Cancel stops queued chapter work and discards late reply cleanly
+      const cancelLlmStarted = new Promise<void>((resolve) => {
+        notifyLlmStarted = resolve;
+      });
+      delayNextLlm = true;
+      await readerPage.evaluate(() => {
+        const main = document.querySelector("main");
+        const img = document.createElement("img");
+        img.id = "panel-5";
+        img.src = "/lazy5.png";
+        img.style.cssText = "width:600px;height:1000px;display:block;";
+        main?.appendChild(img);
+      });
+      await cancelLlmStarted;
+      await readerPage.locator('[data-manglify-root="true"] [data-testid="cancel-btn"]').click();
+      await expect(
+        readerPage.locator('[data-manglify-root="true"] [data-testid="overlay-progress"]'),
+      ).toContainText("Stage: cancelled");
+      releaseDelayedLlm();
+      await readerPage.waitForTimeout(200);
+      await expect(
+        readerPage.locator('[data-manglify-root="true"] [data-region-id="img-5::b1"]'),
+      ).toHaveCount(0);
 
       // Test Denied cross-origin CDN page leaves original visible and makes ZERO extension CDN requests
       await readerPage.goto(`http://127.0.0.1:${sitePort}/cdn`);

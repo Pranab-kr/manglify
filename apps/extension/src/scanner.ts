@@ -210,6 +210,72 @@ export interface AutoScrollTargetState {
   translatedIds: ReadonlySet<string>;
   failedIds: ReadonlySet<string>;
   inFlightId?: string | null | undefined;
+  inFlightIds?: ReadonlySet<string> | undefined;
+}
+
+function isHandledPanelId(id: string, state: AutoScrollTargetState): boolean {
+  return (
+    state.translatedIds.has(id) ||
+    state.failedIds.has(id) ||
+    state.inFlightId === id ||
+    Boolean(state.inFlightIds?.has(id))
+  );
+}
+
+/**
+ * Pick up to `maxCount` untranslated panels across the entire chapter, prioritizing:
+ * 1. Currently visible panels (top-to-bottom reading order)
+ * 2. Upcoming panels below the viewport (top-to-bottom)
+ * 3. Remaining panels above the viewport (closest to viewport first)
+ */
+export function selectNextChapterTargets(
+  descriptors: readonly RegisteredImageDescriptor[],
+  getElement: (id: string) => HTMLElement | undefined,
+  state: AutoScrollTargetState,
+  viewportHeight = typeof window !== "undefined" ? window.innerHeight || 0 : 0,
+  maxCount = 1,
+): RegisteredImageDescriptor[] {
+  if (descriptors.length === 0 || maxCount <= 0) {
+    return [];
+  }
+
+  const vh = viewportHeight > 0 ? viewportHeight : 900;
+  const visible: Array<{ desc: RegisteredImageDescriptor; top: number }> = [];
+  const below: Array<{ desc: RegisteredImageDescriptor; top: number }> = [];
+  const above: Array<{ desc: RegisteredImageDescriptor; dist: number }> = [];
+
+  for (const desc of descriptors) {
+    if (isHandledPanelId(desc.id, state)) {
+      continue;
+    }
+    const el = getElement(desc.id);
+    const rect = el ? el.getBoundingClientRect() : null;
+    const top = rect ? rect.top : desc.rect.y;
+    const height = rect && rect.height > 0 ? rect.height : desc.rect.height;
+    const bottom = top + height;
+    if (height <= 0) {
+      continue;
+    }
+
+    if (bottom > 24 && top < vh - 24) {
+      visible.push({ desc, top });
+    } else if (top >= vh - 24) {
+      below.push({ desc, top });
+    } else {
+      above.push({ desc, dist: Math.abs(bottom) });
+    }
+  }
+
+  visible.sort((a, b) => a.top - b.top);
+  below.sort((a, b) => a.top - b.top);
+  above.sort((a, b) => a.dist - b.dist);
+
+  const ordered: RegisteredImageDescriptor[] = [
+    ...visible.map((v) => v.desc),
+    ...below.map((v) => v.desc),
+    ...above.map((v) => v.desc),
+  ];
+  return ordered.slice(0, maxCount);
 }
 
 /**
@@ -246,11 +312,7 @@ export function selectNextAutoScrollTarget(
     }
 
     if (bottom > 24 && top < vh - 24) {
-      if (
-        !state.translatedIds.has(desc.id) &&
-        !state.failedIds.has(desc.id) &&
-        state.inFlightId !== desc.id
-      ) {
+      if (!isHandledPanelId(desc.id, state)) {
         visibleCandidates.push({ desc, top });
       }
     } else if (top >= vh - 24 && top < lookaheadBottom) {
@@ -266,12 +328,7 @@ export function selectNextAutoScrollTarget(
   if (belowFold.length > 0) {
     belowFold.sort((a, b) => a.top - b.top);
     const immediateNext = belowFold[0]?.desc;
-    if (
-      immediateNext &&
-      !state.translatedIds.has(immediateNext.id) &&
-      !state.failedIds.has(immediateNext.id) &&
-      state.inFlightId !== immediateNext.id
-    ) {
+    if (immediateNext && !isHandledPanelId(immediateNext.id, state)) {
       return immediateNext;
     }
   }

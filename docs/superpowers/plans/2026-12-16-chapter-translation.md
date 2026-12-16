@@ -24,9 +24,9 @@ Keep credentials in the trusted background, enforce existing permissions, and te
 
 ### 1. Chapter queue and lifecycle
 
-- [ ] Extend `apps/extension/e2e/extension.spec.ts` to require offscreen translation without scrolling, lazy insertion, cancellation and stale-session cleanup. Run `pnpm --filter @manglify/extension test:e2e` and confirm the current one-panel lookahead fails.
-- [ ] Update `apps/extension/entrypoints/{popup/App,content/index}.tsx`, `apps/extension/src/overlay.tsx` and `browser-adapter.ts`. Start chapter work with visible images first, limit outstanding scans, display panel counts, and stop on invalid context or cancel.
-- [ ] Rebuild, rerun the extension test and commit.
+- [x] Extend `apps/extension/e2e/extension.spec.ts` to require offscreen translation without scrolling, lazy insertion, cancellation and stale-session cleanup. Run `pnpm --filter @manglify/extension test:e2e` and confirm the current one-panel lookahead fails.
+- [x] Update `apps/extension/entrypoints/{popup/App,content/index}.tsx`, `apps/extension/src/overlay.tsx` and `browser-adapter.ts`. Start chapter work with visible images first, limit outstanding scans, display panel counts, and stop on invalid context or cancel.
+- [x] Rebuild, rerun the extension test and commit.
 
 ### 2. Provider batching and recovery
 

@@ -67,7 +67,7 @@ export const PopupApp: React.FC = () => {
   const setupNeeded = !workerAllowed || !providerAllowed;
 
   async function handleActivate(
-    scope: "page" | "region",
+    scope: "page" | "region" | "chapter",
     autoTranslate: boolean,
     openInspect = false,
   ): Promise<void> {
@@ -87,7 +87,11 @@ export const PopupApp: React.FC = () => {
       return;
     }
     setStatusMessage(
-      autoTranslate ? "Translating visible manga panels…" : "Manglify controls opened on page.",
+      autoTranslate
+        ? scope === "chapter"
+          ? "Translating chapter (visible panels first)…"
+          : "Translating visible manga panels…"
+        : "Manglify controls opened on page.",
     );
     await refreshState();
   }
@@ -111,7 +115,7 @@ export const PopupApp: React.FC = () => {
       return;
     }
     setStatusMessage(`Allowed images from ${blockedCdnOrigin}. Translating…`);
-    await handleActivate("page", true);
+    await handleActivate("chapter", true);
   }
 
   async function handleToggleWorkerConsent(granted: boolean): Promise<void> {
@@ -178,7 +182,7 @@ export const PopupApp: React.FC = () => {
   async function handleRetryInterrupted(jobId: string): Promise<void> {
     const res = await sendExtensionMessage({ type: "ui:retryInterruptedJob", jobId });
     if (res.ok && activeTab) {
-      await handleActivate("page", true);
+      await handleActivate("chapter", true);
     } else if (!res.ok) {
       setStatusMessage(res.message);
     }
@@ -287,11 +291,11 @@ export const PopupApp: React.FC = () => {
           data-testid="popup-translate-page"
           disabled={!activeTab}
           onClick={() => {
-            void handleActivate("page", true);
+            void handleActivate("chapter", true);
           }}
           className="w-full rounded-lg bg-sky-600 px-3 py-2.5 text-sm font-bold text-white hover:bg-sky-500 disabled:opacity-50"
         >
-          Translate Page
+          Translate Chapter
         </button>
 
         <div className="grid grid-cols-2 gap-2">

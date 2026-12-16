@@ -12,6 +12,7 @@ import {
   mapVisibleCaptureBoxToSource,
 } from "../../src/capture.js";
 import {
+  type ChapterProgressSummary,
   mountOverlayShadowDom,
   type OverlayControllerProps,
   type OverlayErrorNotice,
@@ -29,6 +30,7 @@ import {
   computeElementContentRect,
   ReaderScanner,
   selectNextAutoScrollTarget,
+  selectNextChapterTargets,
   selectViewportReaderTargets,
 } from "../../src/scanner.js";
 
@@ -91,8 +93,13 @@ export default defineContentScript({
     >();
     const failedSourceIds = new Set<string>();
     const editRevisions = new Map<string, number>();
-    let inFlightSourceId: string | null = null;
-    let translateLoopActive = false;
+    const inFlightSourceIds = new Set<string>();
+    const MAX_CONCURRENT_CHAPTER_PANELS = 3;
+    let runToken = 0;
+    let chapterCancelled = false;
+    let chapterPausedMessage: string | undefined;
+    let contextInvalidated = false;
+    let lastRegisterPromise: Promise<unknown> = Promise.resolve();
     let scrollDebounceTimer: ReturnType<typeof setTimeout> | null = null;
     let destroyed = false;
 
@@ -126,14 +133,37 @@ export default defineContentScript({
     }
 
     const BLOCKING_AUTO_SCROLL_CODES = new Set([
+      "context_invalidated",
       "cdn_permission_denied",
       "worker_blocked",
       "provider_blocked",
       "unauthorized",
+      "auth",
+      "policy_denied",
+      "consent_required",
       "tab_not_activated",
       "stale_generation",
       "stale_session",
     ]);
+
+    function handleContextInvalidated(message?: string): void {
+      if (contextInvalidated) return;
+      contextInvalidated = true;
+      autoScrollTranslate = false;
+      runToken += 1;
+      inFlightSourceIds.clear();
+      if (scrollDebounceTimer !== null) {
+        clearTimeout(scrollDebounceTimer);
+        scrollDebounceTimer = null;
+      }
+      scanner?.destroy();
+      errorNotice = {
+        code: "context_invalidated",
+        message: message ?? "Manglify was updated or reloaded. Refresh this tab to continue.",
+      };
+      chapterPausedMessage = errorNotice.message;
+      render();
+    }
 
     function getTranslatedIdsForCurrentGen(): Set<string> {
       const ids = new Set<string>();
@@ -145,15 +175,58 @@ export default defineContentScript({
       return ids;
     }
 
+    function computeChapterProgress(): ChapterProgressSummary | null {
+      const total = latestDescriptors.length;
+      if (total === 0) return null;
+      const translatedIds = getTranslatedIdsForCurrentGen();
+      let completed = 0;
+      let failed = 0;
+      let activePending = 0;
+      for (const desc of latestDescriptors) {
+        if (translatedIds.has(desc.id)) {
+          completed += 1;
+        } else if (failedSourceIds.has(desc.id)) {
+          failed += 1;
+        } else if (inFlightSourceIds.has(desc.id)) {
+          activePending += 1;
+        }
+      }
+      const remaining = Math.max(0, total - completed - failed);
+      if (chapterCancelled) {
+        return { total, completed, pending: 0, failed, status: "cancelled" };
+      }
+      if (chapterPausedMessage) {
+        return {
+          total,
+          completed,
+          pending: remaining,
+          failed,
+          status: "paused",
+          message: chapterPausedMessage,
+        };
+      }
+      if (activePending > 0 || (autoScrollTranslate && scope === "chapter" && remaining > 0)) {
+        return { total, completed, pending: remaining, failed, status: "running" };
+      }
+      if (completed > 0 && remaining === 0) {
+        return { total, completed, pending: 0, failed, status: "completed" };
+      }
+      if (failed > 0 && remaining === 0) {
+        return { total, completed, pending: 0, failed, status: "paused" };
+      }
+      return { total, completed, pending: 0, failed, status: "idle" };
+    }
+
     async function translateTarget(
       target: RegisteredImageDescriptor,
-      options: { manual: boolean },
+      options: { manual: boolean; token: number },
     ): Promise<"completed" | "failed" | "blocked" | "cancelled" | "skipped"> {
-      if (destroyed) return "skipped";
+      if (destroyed || contextInvalidated || options.token !== runToken) return "cancelled";
+      if (inFlightSourceIds.has(target.id)) return "skipped";
       const el = scanner.getElementById(target.id);
       if (!el) return "skipped";
 
-      // If a lazy-loaded image hasn't decoded yet during auto-scroll, wait for its load event
+      // If a lazy-loaded same-origin image hasn't decoded yet during background scanning, wait for load
       if (
         !options.manual &&
         el instanceof HTMLImageElement &&
@@ -170,7 +243,7 @@ export default defineContentScript({
           ? "vertical-strip"
           : readingDirection;
 
-      inFlightSourceId = target.id;
+      inFlightSourceIds.add(target.id);
       progress = {
         sourceId: target.id,
         generation: currentSession.generation,
@@ -182,10 +255,19 @@ export default defineContentScript({
       render();
 
       try {
+        // Ensure latest scanned descriptors are registered in the background before starting OCR
+        await lastRegisterPromise;
+        if (destroyed || contextInvalidated || options.token !== runToken) {
+          return "cancelled";
+        }
+
         const captureRes = await captureElementPixels(el, {
           pageOrigin: origin,
           cropBounds: scope === "region" ? manualSelection : undefined,
         });
+        if (destroyed || contextInvalidated || options.token !== runToken) {
+          return "cancelled";
+        }
 
         // For cross-origin lazy images that haven't decoded in the DOM yet, let the background
         // CDN fetcher download the registered URL directly instead of failing on naturalWidth=0.
@@ -239,6 +321,15 @@ export default defineContentScript({
           cleaning,
         });
 
+        if (!res.ok && res.code === "context_invalidated") {
+          handleContextInvalidated(res.message);
+          return "blocked";
+        }
+
+        if (destroyed || contextInvalidated || options.token !== runToken) {
+          return "cancelled";
+        }
+
         const cdnHint =
           captureRes.status === "needs_background_cdn"
             ? captureRes.origin
@@ -250,6 +341,7 @@ export default defineContentScript({
         if (!res.ok) {
           if (BLOCKING_AUTO_SCROLL_CODES.has(res.code)) {
             autoScrollTranslate = false;
+            chapterPausedMessage = res.message;
             render();
             return "blocked";
           }
@@ -257,8 +349,15 @@ export default defineContentScript({
           return "failed";
         }
         if (res.kind === "jobResult") {
-          if (res.result.status === "cancelled") {
+          if (res.result.status === "cancelled" || res.result.stale) {
             return "cancelled";
+          }
+          if (res.result.error && BLOCKING_AUTO_SCROLL_CODES.has(res.result.error.code)) {
+            autoScrollTranslate = false;
+            chapterPausedMessage = res.result.error.message;
+            failedSourceIds.add(target.id);
+            render();
+            return "blocked";
           }
           if (res.result.status === "failed" || res.result.error) {
             failedSourceIds.add(target.id);
@@ -268,50 +367,74 @@ export default defineContentScript({
         failedSourceIds.delete(target.id);
         return "completed";
       } finally {
-        if (inFlightSourceId === target.id) {
-          inFlightSourceId = null;
+        inFlightSourceIds.delete(target.id);
+        if (!destroyed && !contextInvalidated) {
+          render();
         }
       }
     }
 
-    async function pumpAutoScrollTranslate(): Promise<void> {
-      if (
-        destroyed ||
-        !autoScrollTranslate ||
-        scope !== "page" ||
-        translateLoopActive ||
-        inFlightSourceId !== null
-      ) {
+    function pumpChapterQueue(): void {
+      if (destroyed || contextInvalidated || !autoScrollTranslate || scope === "region") {
         return;
       }
-      translateLoopActive = true;
-      try {
-        while (!destroyed && autoScrollTranslate && scope === "page") {
-          const translatedIds = getTranslatedIdsForCurrentGen();
-          const nextTarget = selectNextAutoScrollTarget(
-            latestDescriptors,
-            (id) => scanner.getElementById(id),
-            {
-              translatedIds,
-              failedIds: failedSourceIds,
-              inFlightId: inFlightSourceId,
-            },
-          );
-          if (!nextTarget) {
-            break;
+      const concurrencyLimit = scope === "chapter" ? MAX_CONCURRENT_CHAPTER_PANELS : 1;
+      const availableSlots = concurrencyLimit - inFlightSourceIds.size;
+      if (availableSlots <= 0) {
+        return;
+      }
+
+      const translatedIds = getTranslatedIdsForCurrentGen();
+      const targets: RegisteredImageDescriptor[] =
+        scope === "chapter"
+          ? selectNextChapterTargets(
+              latestDescriptors,
+              (id) => scanner.getElementById(id),
+              {
+                translatedIds,
+                failedIds: failedSourceIds,
+                inFlightIds: inFlightSourceIds,
+              },
+              undefined,
+              availableSlots,
+            )
+          : (() => {
+              const one = selectNextAutoScrollTarget(
+                latestDescriptors,
+                (id) => scanner.getElementById(id),
+                {
+                  translatedIds,
+                  failedIds: failedSourceIds,
+                  inFlightIds: inFlightSourceIds,
+                },
+              );
+              return one ? [one] : [];
+            })();
+
+      if (targets.length === 0) {
+        render();
+        return;
+      }
+
+      const token = runToken;
+      for (const target of targets) {
+        void translateTarget(target, { manual: false, token }).then((outcome) => {
+          if (
+            destroyed ||
+            contextInvalidated ||
+            token !== runToken ||
+            outcome === "blocked" ||
+            outcome === "cancelled"
+          ) {
+            return;
           }
-          const outcome = await translateTarget(nextTarget, { manual: false });
-          if (outcome === "blocked" || outcome === "cancelled" || outcome === "skipped") {
-            break;
-          }
-        }
-      } finally {
-        translateLoopActive = false;
+          pumpChapterQueue();
+        });
       }
     }
 
-    function scheduleAutoScrollPump(delayMs = 180): void {
-      if (destroyed || !autoScrollTranslate || scope !== "page") {
+    function scheduleAutoScrollPump(delayMs = 150): void {
+      if (destroyed || contextInvalidated || !autoScrollTranslate || scope === "region") {
         return;
       }
       if (scrollDebounceTimer !== null) {
@@ -319,28 +442,31 @@ export default defineContentScript({
       }
       scrollDebounceTimer = setTimeout(() => {
         scrollDebounceTimer = null;
-        void pumpAutoScrollTranslate();
+        pumpChapterQueue();
       }, delayMs);
     }
 
     async function runTranslate(): Promise<void> {
+      if (destroyed || contextInvalidated) return;
       errorNotice = null;
-      if (scope === "page") {
+      chapterCancelled = false;
+      chapterPausedMessage = undefined;
+      const token = ++runToken;
+
+      if (scope === "chapter" || scope === "page") {
         autoScrollTranslate = true;
-      } else if (scope === "region") {
+      } else {
         autoScrollTranslate = false;
       }
 
-      const targets =
-        scope === "chapter"
-          ? latestDescriptors
-          : scope === "region"
-            ? selectViewportReaderTargets(latestDescriptors, (id) =>
-                scanner.getElementById(id),
-              ).slice(0, 1)
-            : selectViewportReaderTargets(latestDescriptors, (id) => scanner.getElementById(id));
+      const visibleTargets =
+        scope === "region"
+          ? selectViewportReaderTargets(latestDescriptors, (id) =>
+              scanner.getElementById(id),
+            ).slice(0, 1)
+          : selectViewportReaderTargets(latestDescriptors, (id) => scanner.getElementById(id));
 
-      if (targets.length === 0) {
+      if (visibleTargets.length === 0) {
         errorNotice = {
           code: "no_reader_images",
           message:
@@ -350,27 +476,33 @@ export default defineContentScript({
         return;
       }
 
-      // Manual Translate explicitly clears prior failures on the requested targets so user can retry
-      for (const t of targets) {
-        failedSourceIds.delete(t.id);
-      }
+      // Manual Translate clears prior failures so user can retry cleanly
+      failedSourceIds.clear();
 
-      translateLoopActive = true;
-      try {
-        for (const target of targets) {
-          if (destroyed) break;
-          const outcome = await translateTarget(target, { manual: true });
-          if (outcome === "blocked" || outcome === "cancelled") {
-            return;
+      if (scope === "chapter") {
+        // Re-translate visible panels if the user explicitly clicked Translate again after all panels finished
+        const translatedIds = getTranslatedIdsForCurrentGen();
+        const allAlreadyDone = latestDescriptors.every((d) => translatedIds.has(d.id));
+        if (allAlreadyDone) {
+          for (const t of visibleTargets) {
+            resultsBySourceId.delete(t.id);
           }
         }
-      } finally {
-        translateLoopActive = false;
+        // Start visible panels first, filling remaining bounded slots with upcoming chapter panels
+        pumpChapterQueue();
+        return;
       }
 
-      // Immediately prefetch the single next panel below the fold if Auto Scroll is active
-      if (autoScrollTranslate && scope === "page") {
-        void pumpAutoScrollTranslate();
+      for (const target of visibleTargets) {
+        if (destroyed || contextInvalidated || token !== runToken) break;
+        const outcome = await translateTarget(target, { manual: true, token });
+        if (outcome === "blocked" || outcome === "cancelled") {
+          return;
+        }
+      }
+
+      if (autoScrollTranslate && scope === "page" && token === runToken) {
+        pumpChapterQueue();
       }
     }
 
@@ -453,6 +585,7 @@ export default defineContentScript({
         autoScrollTranslate,
         fabPosition,
         progress,
+        chapterProgress: computeChapterProgress(),
         pages: buildPages(),
         manualSelection,
         interruptedJobs,
@@ -463,24 +596,31 @@ export default defineContentScript({
           void runTranslate();
         },
         onCancel: () => {
+          runToken += 1;
           autoScrollTranslate = false;
+          chapterCancelled = true;
+          chapterPausedMessage = undefined;
+          inFlightSourceIds.clear();
           if (scrollDebounceTimer !== null) {
             clearTimeout(scrollDebounceTimer);
             scrollDebounceTimer = null;
           }
+          progress = {
+            sourceId: latestDescriptors[0]?.id ?? "page",
+            generation: currentSession.generation,
+            stage: "cancelled",
+            totalRegions: progress?.totalRegions ?? 0,
+            completedRegions: progress?.completedRegions ?? 0,
+            failedRegions: progress?.failedRegions ?? 0,
+          };
+          render();
           void sendExtensionMessage({
             type: "content:cancelJob",
             generation: currentSession.generation,
-          }).then(() => {
-            progress = {
-              sourceId: latestDescriptors[0]?.id ?? "page",
-              generation: currentSession.generation,
-              stage: "cancelled",
-              totalRegions: progress?.totalRegions ?? 0,
-              completedRegions: progress?.completedRegions ?? 0,
-              failedRegions: progress?.failedRegions ?? 0,
-            };
-            render();
+          }).then((res) => {
+            if (!res.ok && res.code === "context_invalidated") {
+              handleContextInvalidated(res.message);
+            }
           });
         },
         onRetryRegion: (sourceId, regionId) => {
@@ -551,7 +691,9 @@ export default defineContentScript({
           if (patch.drawerOpen !== undefined) drawerOpen = patch.drawerOpen;
           if (patch.autoScrollTranslate !== undefined) {
             autoScrollTranslate = patch.autoScrollTranslate;
-            if (autoScrollTranslate && scope === "page") {
+            if (autoScrollTranslate && scope !== "region") {
+              chapterCancelled = false;
+              chapterPausedMessage = undefined;
               failedSourceIds.clear();
               scheduleAutoScrollPump(60);
             }
@@ -716,30 +858,41 @@ export default defineContentScript({
 
     scanner = new ReaderScanner(document, {
       onScan: (images) => {
+        if (destroyed || contextInvalidated) return;
         latestDescriptors = images;
-        void sendExtensionMessage({
+        const regPromise = sendExtensionMessage({
           type: "content:registerImages",
           generation: currentSession.generation,
           origin,
           images,
-        }).then(() => {
-          if (autoScrollTranslate && scope === "page") {
-            scheduleAutoScrollPump(160);
+        }).then((res) => {
+          if (!res.ok && res.code === "context_invalidated") {
+            handleContextInvalidated(res.message);
+            return;
+          }
+          if (autoScrollTranslate && scope !== "region") {
+            scheduleAutoScrollPump(100);
           }
         });
+        lastRegisterPromise = regPromise;
         render();
       },
       onNodeRecycled: (previousId) => {
         resultsBySourceId.delete(previousId);
         failedSourceIds.delete(previousId);
+        inFlightSourceIds.delete(previousId);
         render();
-        if (autoScrollTranslate && scope === "page") {
-          scheduleAutoScrollPump(120);
+        if (autoScrollTranslate && scope !== "region") {
+          scheduleAutoScrollPump(100);
         }
       },
       onSpaNavigation: () => {
+        runToken += 1;
         resultsBySourceId.clear();
         failedSourceIds.clear();
+        inFlightSourceIds.clear();
+        chapterCancelled = false;
+        chapterPausedMessage = undefined;
         progress = null;
         visibleCapturePreview = null;
         void sendExtensionMessage({
@@ -748,35 +901,45 @@ export default defineContentScript({
           reason: "spa",
           origin: window.location.origin,
         })
-          .then(() =>
-            sendExtensionMessage({
+          .then((bumpRes) => {
+            if (!bumpRes.ok && bumpRes.code === "context_invalidated") {
+              handleContextInvalidated(bumpRes.message);
+              return null;
+            }
+            return sendExtensionMessage({
               type: "content:bootstrap",
               origin: window.location.origin,
-            }),
-          )
+            });
+          })
           .then((res) => {
+            if (!res) return;
+            if (!res.ok && res.code === "context_invalidated") {
+              handleContextInvalidated(res.message);
+              return;
+            }
             if (res.ok && res.kind === "tabState") {
               currentSession = res.session;
             }
             scanner.scanNow();
             render();
-            if (autoScrollTranslate && scope === "page") {
-              scheduleAutoScrollPump(180);
+            if (autoScrollTranslate && scope !== "region") {
+              scheduleAutoScrollPump(150);
             }
           });
       },
     });
 
     const onViewportScrollOrResize = (): void => {
-      if (autoScrollTranslate && scope === "page") {
-        scheduleAutoScrollPump(180);
+      if (autoScrollTranslate && scope !== "region") {
+        scheduleAutoScrollPump(150);
       }
     };
     const onDocumentImageLoad = (ev: Event): void => {
+      if (destroyed || contextInvalidated) return;
       if (ev.target instanceof HTMLImageElement) {
         scanner.scanNow();
-        if (autoScrollTranslate && scope === "page") {
-          scheduleAutoScrollPump(160);
+        if (autoScrollTranslate && scope !== "region") {
+          scheduleAutoScrollPump(120);
         }
       }
     };
@@ -817,7 +980,9 @@ export default defineContentScript({
 
     function destroyAll(): void {
       destroyed = true;
+      runToken += 1;
       autoScrollTranslate = false;
+      inFlightSourceIds.clear();
       if (scrollDebounceTimer !== null) {
         clearTimeout(scrollDebounceTimer);
         scrollDebounceTimer = null;
@@ -826,7 +991,13 @@ export default defineContentScript({
       window.removeEventListener("resize", onViewportScrollOrResize);
       document.removeEventListener("load", onDocumentImageLoad, true);
       window.removeEventListener("pagehide", onPageHide);
-      browser.runtime.onMessage.removeListener(messageListener);
+      if (!contextInvalidated) {
+        try {
+          browser.runtime.onMessage.removeListener(messageListener);
+        } catch {
+          // Ignore invalidated extension context during page teardown
+        }
+      }
       scanner.destroy();
       reactRoot.unmount();
       mounted.destroy();
@@ -836,9 +1007,18 @@ export default defineContentScript({
     winGlobal.__manglifyContentActive = {
       destroy: destroyAll,
       applyActivation: (payload) => {
+        if (destroyed || contextInvalidated) return;
+        const generationChanged = payload.session.generation !== currentSession.generation;
         const sameGenAlreadyRan =
           payload.session.generation === lastAutoTranslatedGen && payload.autoTranslate;
         currentSession = payload.session;
+        if (generationChanged) {
+          runToken += 1;
+          inFlightSourceIds.clear();
+          failedSourceIds.clear();
+          chapterCancelled = false;
+          chapterPausedMessage = undefined;
+        }
         if (payload.scope) scope = payload.scope;
         if (payload.openInspect !== undefined) inspectMode = payload.openInspect;
         drawerOpen = true;
