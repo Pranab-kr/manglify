@@ -809,6 +809,84 @@ def test_detect_text_regions_skips_blank_gutter_tiles() -> None:
     assert called_tiles == 1
 
 
+def test_pink_striped_heart_art_with_small_text_never_gets_giant_pink_fill() -> None:
+    """Pale pink artwork panel with small edge text must NOT get a giant pink fill box."""
+    from app.pipeline.association import group_detections
+    from app.pipeline.slicer import TileDetection
+
+    # Tall 700x2600 strip with a framed 460x240 pale-pink SFX area and tiny "2K" at bottom edge
+    img = Image.new("RGB", (700, 2600), (255, 255, 255))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle((60, 440, 520, 680), fill=(255, 218, 229), outline=(180, 90, 115), width=4)
+    font = _load_cjk_or_default_font(22)
+    draw.text((220, 642), "2K", font=font, fill=(18, 18, 18))
+
+    groups = group_detections(
+        np.asarray(img),
+        [TileDetection(box=(215, 638, 255, 670), poly=None, score=0.90, tile_idx=0)],
+        "vertical-strip",
+    )
+    assert len(groups) == 1
+    assert groups[0].enclosed is False
+    assert groups[0].fill_hex is None
+
+
+def test_open_spiky_bubble_never_erases_spikes_or_leaks_into_panel_art() -> None:
+    """Partially open spiky bubble over white gutter + dark panel keeps fill inside interior."""
+    import math
+
+    from app.pipeline.association import group_detections
+    from app.pipeline.slicer import TileDetection
+
+    img = Image.new("RGB", (760, 900), (255, 255, 255))
+    draw = ImageDraw.Draw(img)
+    # Dark panel art starting at y=410 across full width (like Screenshot #1 & #4)
+    draw.rectangle((40, 410, 720, 880), fill=(72, 54, 48), outline=(15, 15, 15), width=4)
+    # White spiky oval overlapping top of dark panel, with spikes open along bottom-left edge
+    cx, cy, rx, ry = 380, 330, 210, 155
+    draw.ellipse((cx - rx, cy - ry, cx + rx, cy + ry), fill=(255, 255, 255))
+    for deg in range(0, 360, 6):
+        # Leave a gap on the lower-left (115..165 deg) so Pass 1 & 2 cannot close it easily
+        if 115 <= deg <= 165:
+            continue
+        ang = math.radians(deg)
+        x1 = int(round(cx + (rx - 4) * math.cos(ang)))
+        y1 = int(round(cy + (ry - 4) * math.sin(ang)))
+        x2 = int(round(cx + (rx + 28) * math.cos(ang)))
+        y2 = int(round(cy + (ry + 28) * math.sin(ang)))
+        draw.line((x1, y1, x2, y2), fill=(65, 25, 25), width=2)
+
+    font = _load_cjk_or_default_font(26)
+    draw.text((255, 295), "IT FEELS LIKE IT'S", font=font, fill=(18, 18, 18))
+    draw.text((290, 335), "ABOUT TO TEAR", font=font, fill=(18, 18, 18))
+
+    rgb = np.asarray(img)
+    dets = [
+        TileDetection(box=(250, 290, 515, 326), poly=None, score=0.95, tile_idx=0),
+        TileDetection(box=(285, 332, 485, 368), poly=None, score=0.95, tile_idx=0),
+    ]
+    groups = group_detections(rgb, dets, "vertical-strip")
+    assert len(groups) == 1
+    grp = groups[0]
+    if grp.enclosed and grp.inner_box is not None:
+        ix1, iy1, ix2, iy2 = grp.inner_box
+        # Inner box must stay centered on text and NEVER swallow dark art or outer spikes
+        inner_crop = rgb[iy1:iy2, ix1:ix2]
+        dark_art_frac = float(np.mean(np.max(inner_crop, axis=-1) < 120))
+        assert dark_art_frac < 0.12
+        # Must stay well inside the oval horizontally and vertically (not shooting 100px into art)
+        assert ix1 >= cx - rx + 10
+        assert ix2 <= cx + rx - 10
+        assert iy2 <= cy + ry - 10
+        # Center of inner_box must stay close to center of the original text
+        tb_cx = (grp.text_box[0] + grp.text_box[2]) / 2.0
+        tb_cy = (grp.text_box[1] + grp.text_box[3]) / 2.0
+        ib_cx = (ix1 + ix2) / 2.0
+        ib_cy = (iy1 + iy2) / 2.0
+        assert abs(ib_cx - tb_cx) <= 55.0
+        assert abs(ib_cy - tb_cy) <= 55.0
+
+
 def test_normalized_upright_coordinates_strict_bounds() -> None:
     """Normalized boxes satisfy 0<=x,y, width>0, height>0, x+width<=1, y+height<=1."""
     from app.pipeline.association import normalize_pixel_box

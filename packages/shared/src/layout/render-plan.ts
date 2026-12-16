@@ -520,25 +520,44 @@ export function renderPlanToCanvas(
       );
     } else if (item.mode === "bubble" && item.fillHex) {
       ctx.fillStyle = item.fillHex;
-      // Cover both the original text box (+2px safe bleed) and the inscribed bubble interior so no edge characters peek out
+      // Cover edge characters within 8px of boxPx without ever letting an oversized textBox paint over artwork
       const bleed = 2;
-      const coverX = Math.max(plan.contentRect.x, item.textBoxPx.x - bleed);
-      const coverY = Math.max(plan.contentRect.y, item.textBoxPx.y - bleed);
+      const maxBleedFromBox = 8;
+      const coverX = Math.max(
+        plan.contentRect.x,
+        Math.max(item.boxPx.x - maxBleedFromBox, item.textBoxPx.x - bleed),
+      );
+      const coverY = Math.max(
+        plan.contentRect.y,
+        Math.max(item.boxPx.y - maxBleedFromBox, item.textBoxPx.y - bleed),
+      );
       const coverRight = Math.min(
         plan.contentRect.x + plan.contentRect.width,
-        item.textBoxPx.x + item.textBoxPx.width + bleed,
+        Math.min(
+          item.boxPx.x + item.boxPx.width + maxBleedFromBox,
+          item.textBoxPx.x + item.textBoxPx.width + bleed,
+        ),
       );
       const coverBottom = Math.min(
         plan.contentRect.y + plan.contentRect.height,
-        item.textBoxPx.y + item.textBoxPx.height + bleed,
+        Math.min(
+          item.boxPx.y + item.boxPx.height + maxBleedFromBox,
+          item.textBoxPx.y + item.textBoxPx.height + bleed,
+        ),
       );
-      ctx.fillRect(
-        coverX,
-        coverY,
-        Math.max(0, coverRight - coverX),
-        Math.max(0, coverBottom - coverY),
-      );
-      ctx.fillRect(item.boxPx.x, item.boxPx.y, item.boxPx.width, item.boxPx.height);
+      const coverW = Math.max(0, coverRight - coverX);
+      const coverH = Math.max(0, coverBottom - coverY);
+      if (coverW > 0 && coverH > 0) {
+        ctx.fillRect(coverX, coverY, coverW, coverH);
+      }
+      if (typeof ctx.roundRect === "function") {
+        const radius = Math.min(14, item.boxPx.width / 4, item.boxPx.height / 4);
+        ctx.beginPath();
+        ctx.roundRect(item.boxPx.x, item.boxPx.y, item.boxPx.width, item.boxPx.height, radius);
+        ctx.fill();
+      } else {
+        ctx.fillRect(item.boxPx.x, item.boxPx.y, item.boxPx.width, item.boxPx.height);
+      }
     } else {
       ctx.fillStyle = "rgba(15, 23, 42, 0.88)";
       const r = Math.min(8, item.boxPx.height / 4);

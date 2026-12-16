@@ -498,4 +498,94 @@ describe("Shadow DOM overlay, pointer passthrough, compare, edit precedence, and
     const fillPatches = pageLayer.querySelectorAll('[data-bubble-fill="true"]');
     expect(fillPatches.length).toBeGreaterThanOrEqual(2);
   });
+
+  it("clamps bubble textCover fill near boxPx so an oversized textBox never paints over artwork", async () => {
+    const img = document.createElement("img");
+    img.src = "https://reader.example/page-clamp.png";
+    img.getBoundingClientRect = () => new DOMRect(0, 0, 800, 1200);
+    Object.defineProperty(img, "naturalWidth", { value: 800, configurable: true });
+    Object.defineProperty(img, "naturalHeight", { value: 1200, configurable: true });
+    document.body.appendChild(img);
+
+    const mounted = mountOverlayShadowDom({
+      stylesheetUrl: "chrome-extension://test/content-scripts/content.css",
+    });
+    hostEl = mounted.host;
+    root = createRoot(mounted.mountNode);
+
+    const regions: PageRegionResult[] = [
+      {
+        id: "img-clamp::b1",
+        workerRegionId: "b1",
+        sourceId: "img-clamp",
+        generation: 1,
+        kind: "speech",
+        orderIndex: 0,
+        // Intentionally oversized textBox extending 300px below innerBox (reproducing stray merge)
+        textBox: { x: 0.15, y: 0.2, width: 0.5, height: 0.45 },
+        innerBox: { x: 0.2, y: 0.2, width: 0.4, height: 0.12 },
+        fillHex: "#FFFFFF",
+        vertical: false,
+        sourceText: "찢어질 것 같아",
+        effectiveSourceText: "찢어질 것 같아",
+        confidence: 0.95,
+        translatedText: "It feels like it's about to tear",
+        status: "translated",
+        providerId: "ollama",
+        model: "qwen2.5:7b",
+      },
+    ];
+
+    await act(async () => {
+      root?.render(
+        mounted.renderElement({
+          origin: "https://reader.example",
+          sourceLang: "ko",
+          readingDirection: "vertical-strip",
+          scope: "chapter",
+          showSfx: false,
+          compareOriginal: false,
+          inspectMode: false,
+          drawerOpen: false,
+          fabPosition: { x: 100, y: 120 },
+          progress: null,
+          pages: [
+            {
+              sourceId: "img-clamp",
+              generation: 1,
+              element: img,
+              sourceSize: { width: 800, height: 1200 },
+              regions,
+            },
+          ],
+          onTranslate: vi.fn(),
+          onCancel: vi.fn(),
+          onRetryRegion: vi.fn(),
+          onApplyEnglishEdit: vi.fn(),
+          onApplyOcrEdit: vi.fn(),
+          onChangeProps: vi.fn(),
+          onSaveFabPosition: vi.fn(),
+          onRequestVisibleCapture: vi.fn(),
+          onConfirmVisibleCapture: vi.fn(),
+          onRetryInterruptedJob: vi.fn(),
+        }),
+      );
+    });
+
+    const shadow = mounted.host.shadowRoot;
+    if (!shadow) throw new Error("Expected shadowRoot");
+    const pageLayer = shadow.querySelector('[data-page-overlay="img-clamp"]') as HTMLElement;
+    const textCover = pageLayer.querySelector(
+      '[data-bubble-fill-for="img-clamp::b1"]',
+    ) as HTMLElement;
+    const boxFill = pageLayer.querySelector(
+      '[data-bubble-fill-box-for="img-clamp::b1"]',
+    ) as HTMLElement;
+    const boxBottom =
+      Number.parseFloat(boxFill.style.top) + Number.parseFloat(boxFill.style.height);
+    const coverBottom =
+      Number.parseFloat(textCover.style.top) + Number.parseFloat(textCover.style.height);
+    // textCover must never shoot 300px below boxFill onto artwork
+    expect(coverBottom).toBeLessThanOrEqual(boxBottom + 10);
+  });
 });

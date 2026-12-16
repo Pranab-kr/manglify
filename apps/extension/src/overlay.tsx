@@ -442,26 +442,45 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
               }
 
               const textCoverPadPx = 2;
-              const coverLeft = Math.max(0, item.textBoxPx.x - textCoverPadPx);
-              const coverTop = Math.max(0, item.textBoxPx.y - textCoverPadPx);
+              const maxBleedFromBoxPx = 8;
+              const coverLeft = Math.max(
+                0,
+                Math.max(item.boxPx.x - maxBleedFromBoxPx, item.textBoxPx.x - textCoverPadPx),
+              );
+              const coverTop = Math.max(
+                0,
+                Math.max(item.boxPx.y - maxBleedFromBoxPx, item.textBoxPx.y - textCoverPadPx),
+              );
+              const coverRight = Math.min(
+                item.boxPx.x + item.boxPx.width + maxBleedFromBoxPx,
+                item.textBoxPx.x + item.textBoxPx.width + textCoverPadPx,
+              );
+              const coverBottom = Math.min(
+                item.boxPx.y + item.boxPx.height + maxBleedFromBoxPx,
+                item.textBoxPx.y + item.textBoxPx.height + textCoverPadPx,
+              );
+              const coverWidth = Math.max(0, coverRight - coverLeft);
+              const coverHeight = Math.max(0, coverBottom - coverTop);
               return (
                 <React.Fragment key={`fill-${item.id}`}>
-                  <div
-                    data-bubble-fill="true"
-                    data-bubble-fill-for={item.id}
-                    aria-hidden="true"
-                    style={{
-                      position: "absolute",
-                      zIndex: 1,
-                      left: `${coverLeft}px`,
-                      top: `${coverTop}px`,
-                      width: `${item.textBoxPx.width + textCoverPadPx * 2}px`,
-                      height: `${item.textBoxPx.height + textCoverPadPx * 2}px`,
-                      background: item.fillHex,
-                      borderRadius: "6px",
-                      pointerEvents: "none",
-                    }}
-                  />
+                  {coverWidth > 0 && coverHeight > 0 && (
+                    <div
+                      data-bubble-fill="true"
+                      data-bubble-fill-for={item.id}
+                      aria-hidden="true"
+                      style={{
+                        position: "absolute",
+                        zIndex: 1,
+                        left: `${coverLeft}px`,
+                        top: `${coverTop}px`,
+                        width: `${coverWidth}px`,
+                        height: `${coverHeight}px`,
+                        background: item.fillHex,
+                        borderRadius: "10px",
+                        pointerEvents: "none",
+                      }}
+                    />
+                  )}
                   <div
                     data-bubble-fill="true"
                     data-bubble-fill-box-for={item.id}
@@ -474,7 +493,7 @@ export const ManglifyOverlay: React.FC<OverlayControllerProps> = (props) => {
                       width: `${item.boxPx.width}px`,
                       height: `${item.boxPx.height}px`,
                       background: item.fillHex,
-                      borderRadius: "6px",
+                      borderRadius: "14px",
                       pointerEvents: "none",
                     }}
                   />

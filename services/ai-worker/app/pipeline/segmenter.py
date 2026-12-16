@@ -297,6 +297,7 @@ def compute_bubble_inner_box(
     tx2 = max(tx1 + 1, min(mw, int(target_box[2])))
     ty2 = max(ty1 + 1, min(mh, int(target_box[3])))
     t_cx = (tx1 + tx2) // 2
+    t_cy = (ty1 + ty2) // 2
     t_area = float(max(1, (tx2 - tx1) * (ty2 - ty1)))
 
     # Candidate Y boundaries anchored around the actual text span plus wide oval midsections
@@ -391,7 +392,10 @@ def compute_bubble_inner_box(
             width_frac = float(x2 - x1) / max_mask_w
             cov_term = min(coverage, 0.90) * 1.50 + max(0.0, coverage - 0.90) * 0.35
             narrow_penalty = max(0.0, 0.62 - width_frac) * 2.40
-            score = cov_term + area_frac * 1.35 + width_frac * 0.65 - narrow_penalty
+            bx_c = (x1 + x2) * 0.5
+            by_c = (y1 + y2) * 0.5
+            drift = (abs(bx_c - t_cx) / max_mask_w) + (abs(by_c - t_cy) / float(max(1, mask_h)))
+            score = cov_term + area_frac * 1.35 + width_frac * 0.65 - narrow_penalty - drift * 0.45
             if score > best_score:
                 best_score = score
                 best_rect = (x1, y1, x2, y2)
@@ -631,18 +635,46 @@ def estimate_bubble_interior(
         if comp_std > 16.0:
             return BubbleInterior(enclosed=False)
 
+        fill_rgb = np.median(roi[comp_bg_mask], axis=0)
+        fill_chroma = float(np.max(fill_rgb) - np.min(fill_rgb))
+        comp_cx = cx + cw * 0.5
+        comp_cy = cy + ch * 0.5
+        seed_cx = (local_tx1 + local_tx2) * 0.5
+        seed_cy = (local_ty1 + local_ty2) * 0.5
+        off_center = (
+            abs(seed_cx - comp_cx) > 0.28 * cw or abs(seed_cy - comp_cy) > 0.28 * ch
+        )
+        # Reject large colored artwork/SFX panels (e.g. pink heart backgrounds) and huge
+        # empty panels with tiny edge text so solid fills never paint over artwork.
+        if fill_chroma > 22.0 and (
+            comp_area / text_area > 12.0
+            or comp_area > 0.06 * page_area
+            or (off_center and comp_area / text_area > 5.0)
+        ):
+            return BubbleInterior(enclosed=False)
+        if comp_area / text_area > 24.0 and (comp_area >= 40_000 or off_center):
+            return BubbleInterior(enclosed=False)
+
         local_inner = compute_bubble_inner_box(
             comp_mask, (local_tx1, local_ty1, local_tx2, local_ty2)
         )
         if local_inner is None:
             return BubbleInterior(enclosed=False)
 
+        # Ensure the inscribed inner box outside the text strokes is genuinely uniform bubble
+        # interior and did not swallow dark artwork or outer spikes via contour hole-filling.
+        li_x1, li_y1, li_x2, li_y2 = local_inner
+        inner_non_text = tb_mask[li_y1:li_y2, li_x1:li_x2] == 0
+        if int(np.sum(inner_non_text)) >= 64:
+            inner_uni = float(np.mean(uniform_mask[li_y1:li_y2, li_x1:li_x2][inner_non_text] > 0))
+            if inner_uni < 0.78:
+                return BubbleInterior(enclosed=False)
+
         ix1 = rx1 + local_inner[0]
         iy1 = ry1 + local_inner[1]
         ix2 = rx1 + local_inner[2]
         iy2 = ry1 + local_inner[3]
 
-        fill_rgb = np.median(roi[comp_bg_mask], axis=0)
         fill_hex = _rgb_to_hex(fill_rgb)
         ink_hex = "#111111" if float(np.mean(fill_rgb)) >= 128.0 else "#FFFFFF"
 
@@ -663,6 +695,9 @@ def estimate_bubble_interior(
         return pass1
 
     # Pass 2/3: seal gaps between radial spikes (13-19px) or decorative hearts/stars (up to 29px)
+    # Restricted to neutral near-white interiors so colored/pink artwork never closes as a bubble.
+    if float(np.min(bg_rgb_ref)) < 225.0 or float(np.max(bg_rgb_ref) - np.min(bg_rgb_ref)) > 22.0:
+        return BubbleInterior(enclosed=False)
     spiky_text_mask = tb_mask.copy()
     if other_text_boxes:
         for ob in other_text_boxes:
@@ -700,8 +735,15 @@ def estimate_bubble_interior(
     ):
         return BubbleInterior(enclosed=False)
 
-    # Raycast strictly against crisp dark ink outlines (not soft shading/hair/gradients)
+    # Seal thin spike gaps before raycasting so Pass 3b stops INSIDE spiky walls instead of
+    # shooting through spike gaps into dark artwork or white gutters.
     crisp_dark_outline = ((roi_gray < 140) & (spiky_text_mask == 0)).astype(np.uint8)
+    closed_crisp = cv2.morphologyEx(
+        crisp_dark_outline,
+        cv2.MORPH_CLOSE,
+        cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (13, 13)),
+    )
+    closed_crisp[spiky_text_mask > 0] = 0
     max_ray = 145
     rh, rw = roi.shape[:2]
     tb_h = max(1, local_ty2 - local_ty1)
@@ -719,7 +761,7 @@ def estimate_bubble_interior(
                 y = int(round(float(yf)))
                 limit = min(max_ray, local_tx1)
                 for step in range(4, limit):
-                    if crisp_dark_outline[y, local_tx1 - step] > 0:
+                    if closed_crisp[y, local_tx1 - step] > 0:
                         hits.append(step)
                         break
         elif direction == "right":
@@ -732,7 +774,7 @@ def estimate_bubble_interior(
                 y = int(round(float(yf)))
                 limit = min(max_ray, rw - local_tx2)
                 for step in range(4, limit):
-                    if crisp_dark_outline[y, local_tx2 + step - 1] > 0:
+                    if closed_crisp[y, local_tx2 + step - 1] > 0:
                         hits.append(step)
                         break
         elif direction == "up":
@@ -745,7 +787,7 @@ def estimate_bubble_interior(
                 x = int(round(float(xf)))
                 limit = min(max_ray, local_ty1)
                 for step in range(4, limit):
-                    if crisp_dark_outline[local_ty1 - step, x] > 0:
+                    if closed_crisp[local_ty1 - step, x] > 0:
                         hits.append(step)
                         break
         else:
@@ -758,7 +800,7 @@ def estimate_bubble_interior(
                 x = int(round(float(xf)))
                 limit = min(max_ray, rh - local_ty2)
                 for step in range(4, limit):
-                    if crisp_dark_outline[local_ty2 + step - 1, x] > 0:
+                    if closed_crisp[local_ty2 + step - 1, x] > 0:
                         hits.append(step)
                         break
         return hits
@@ -775,24 +817,26 @@ def estimate_bubble_interior(
         return BubbleInterior(enclosed=False)
 
     margin_arc = 2
-    open_pad = 10
+    open_pad = 8
+    max_expand_x = min(125, max(44, int(tb_w * 0.85)))
+    max_expand_y = min(115, max(40, int(tb_h * 0.95)))
     outer_x1 = (
-        max(0, local_tx1 - int(np.max(hits_left)) - margin_arc)
+        max(0, local_tx1 - min(max_expand_x, int(np.percentile(hits_left, 70))) - margin_arc)
         if len(hits_left) >= 4
         else max(0, local_tx1 - open_pad)
     )
     outer_x2 = (
-        min(rw, local_tx2 + int(np.max(hits_right)) + margin_arc)
+        min(rw, local_tx2 + min(max_expand_x, int(np.percentile(hits_right, 70))) + margin_arc)
         if len(hits_right) >= 4
         else min(rw, local_tx2 + open_pad)
     )
     outer_y1 = (
-        max(0, local_ty1 - int(np.max(hits_up)) - margin_arc)
+        max(0, local_ty1 - min(max_expand_y, int(np.percentile(hits_up, 70))) - margin_arc)
         if len(hits_up) >= 4
         else max(0, local_ty1 - open_pad)
     )
     outer_y2 = (
-        min(rh, local_ty2 + int(np.max(hits_down)) + margin_arc)
+        min(rh, local_ty2 + min(max_expand_y, int(np.percentile(hits_down, 70))) + margin_arc)
         if len(hits_down) >= 4
         else min(rh, local_ty2 + open_pad)
     )
@@ -801,7 +845,7 @@ def estimate_bubble_interior(
     open_filled[outer_y1:outer_y2, outer_x1:outer_x2] = filled_base[
         outer_y1:outer_y2, outer_x1:outer_x2
     ]
-    open_filled[raw_spiky_outline > 0] = 0
+    open_filled[(raw_spiky_outline > 0) | (closed_crisp > 0)] = 0
     # Carve out distinct neighboring text boxes (with margin) so an open-bottom bubble
     # never expands into a nearby speech bubble's text.
     if other_text_boxes:
@@ -836,11 +880,15 @@ def estimate_bubble_interior(
     o_cid = int(o_vals[int(np.argmax(o_counts))])
     raw_open_comp = (open_labels == o_cid).astype(np.uint8)
     o_contours, _ = cv2.findContours(raw_open_comp, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    open_mask = np.zeros_like(raw_open_comp)
+    # Fill internal text-stroke holes ONLY inside text_box so external spikes/art are never erased
+    open_mask = raw_open_comp.copy()
     if o_contours:
-        cv2.drawContours(open_mask, o_contours, -1, 1, thickness=-1)
-    else:
-        open_mask = raw_open_comp
+        filled_holes = np.zeros_like(raw_open_comp)
+        cv2.drawContours(filled_holes, o_contours, -1, 1, thickness=-1)
+        open_mask[local_ty1:local_ty2, local_tx1:local_tx2] = np.maximum(
+            open_mask[local_ty1:local_ty2, local_tx1:local_tx2],
+            filled_holes[local_ty1:local_ty2, local_tx1:local_tx2],
+        )
 
     open_area = int(np.sum(open_mask > 0))
     if open_area < max(64, int(text_area * 1.05)) or open_area > int(0.22 * page_area):
@@ -855,6 +903,23 @@ def estimate_bubble_interior(
 
     local_inner = compute_bubble_inner_box(open_mask, (local_tx1, local_ty1, local_tx2, local_ty2))
     if local_inner is None:
+        return BubbleInterior(enclosed=False)
+
+    li_x1, li_y1, li_x2, li_y2 = local_inner
+    open_non_text = spiky_text_mask[li_y1:li_y2, li_x1:li_x2] == 0
+    if int(np.sum(open_non_text)) >= 64:
+        open_uni = float(np.mean(uniform_mask[li_y1:li_y2, li_x1:li_x2][open_non_text] > 0))
+        if open_uni < 0.85:
+            return BubbleInterior(enclosed=False)
+    # Keep Pass 3b inner box centered around the original text instead of drifting into gutters
+    tb_cx = (local_tx1 + local_tx2) * 0.5
+    tb_cy = (local_ty1 + local_ty2) * 0.5
+    ib_cx = (li_x1 + li_x2) * 0.5
+    ib_cy = (li_y1 + li_y2) * 0.5
+    if (
+        abs(ib_cx - tb_cx) > max(48.0, tb_w * 0.32)
+        or abs(ib_cy - tb_cy) > max(48.0, tb_h * 0.45)
+    ):
         return BubbleInterior(enclosed=False)
 
     oys, oxs = np.where(open_mask > 0)
